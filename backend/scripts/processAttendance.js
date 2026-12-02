@@ -1,6 +1,10 @@
 import cron from "node-cron";
 import { Op } from "sequelize";
 import db from "../models/index.js";
+import {
+  getPermissionHoursForShortfall,
+  getPermissionTierForShortfall,
+} from "../utils/permissionRules.js";
 
 const {
   Attendance,
@@ -250,6 +254,7 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
     punches,
     existingAttendances,
     companies,
+    permissionUsageBeforeDate,
     leaveAllocations,
     leaveTypes,
   ] = await Promise.all([
@@ -316,6 +321,17 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
       where: { companyId: { [Op.in]: companyIds } },
       attributes: ["companyId", "permissionHoursPerMonth"],
     }),
+    Permission.findAll({
+      where: {
+        staffId: { [Op.in]: staffIds },
+        companyId: { [Op.in]: companyIds },
+        permissionDate: {
+          [Op.gte]: `${dateOnly.slice(0, 7)}-01`,
+          [Op.lt]: dateOnly,
+        },
+      },
+      attributes: ["staffId", "permissionHours"],
+    }),
     LeaveAllocation.findAll({
       where: {
         staffId: { [Op.in]: staffIds },
@@ -375,6 +391,14 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
 
   const existingByStaff = new Map(existingAttendances.map((a) => [String(a.staffId), a]));
   const companyPermissionMap = new Map(companies.map((c) => [String(c.companyId), Number(c.permissionHoursPerMonth || 0)]));
+  const permissionUsedBeforeDateByStaff = new Map();
+  for (const permission of permissionUsageBeforeDate) {
+    const key = String(permission.staffId);
+    permissionUsedBeforeDateByStaff.set(
+      key,
+      Number((Number(permissionUsedBeforeDateByStaff.get(key) || 0) + Number(permission.permissionHours || 0)).toFixed(2))
+    );
+  }
   const allocationById = new Map(leaveAllocations.map((a) => [String(a.leaveAllocationId), a]));
   const allocationByStaffType = new Map();
   for (const allocation of leaveAllocations) {
@@ -403,7 +427,9 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
     const empKey = String(emp.staffId);
     const existing = existingByStaff.get(empKey) || null;
 
-    const previousPermissionUsed = Number(parseTaggedNumber(existing?.remarks, "permUsedHours").toFixed(2));
+    const previousPermissionUsed = Number(
+      parseTaggedNumber(existing?.remarks, "permUsedHours").toFixed(2)
+    );
     const previousLeaveUsed = Number(parseTaggedNumber(existing?.remarks, "leaveUsedDays").toFixed(2));
     const previousLeaveAllocationId = parseTaggedInteger(existing?.remarks, "leaveAllocationId");
     const previousLeaveRequestId = parseTaggedInteger(existing?.remarks, "leaveRequestId");
@@ -488,8 +514,11 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
     const halfDayHours = Number(shiftType?.halfDayHours || 4);
     const hasPunches = dayPunches.length > 0;
 
-    const currentPermissionRemaining = Number(
-      emp.remainingPermissionHours ?? companyPermissionMap.get(String(emp.companyId)) ?? 0
+    const monthlyPermissionQuota = Number(companyPermissionMap.get(String(emp.companyId)) || 0);
+    const permissionUsedBeforeDate = Number(permissionUsedBeforeDateByStaff.get(empKey) || 0);
+    const currentPermissionRemaining = Math.max(
+      0,
+      Number((monthlyPermissionQuota - permissionUsedBeforeDate).toFixed(2))
     );
 
     let permissionUsedHours = 0;
@@ -539,8 +568,8 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
         const lateMin = Math.max(0, Math.round((firstCheckIn.getTime() - scheduledStart.getTime()) / 60000));
         const earlyMin = Math.max(0, Math.round((scheduledEnd.getTime() - lastCheckOut.getTime()) / 60000));
 
-        const lateHours = lateMin > 0 ? Math.ceil(lateMin / 60) : 0;
-        const earlyHours = earlyMin > 0 ? Math.ceil(earlyMin / 60) : 0;
+        const lateHours = lateMin / 60;
+        const earlyHours = earlyMin / 60;
 
         return { total: lateHours + earlyHours, lateHours, earlyHours };
       };
@@ -600,9 +629,10 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
         // Case-1: worked >= minimum hours
         if (workingHours >= minimumHours) {
           const neededPermissionHours = permissionParts.total;
+          const permissionTier = getPermissionTierForShortfall(neededPermissionHours);
 
-          if (neededPermissionHours > 0 && currentPermissionRemaining >= neededPermissionHours) {
-            permissionUsedHours = neededPermissionHours;
+          if (permissionTier > 0 && currentPermissionRemaining >= permissionTier) {
+            permissionUsedHours = permissionTier;
             attendanceStatus = `Permission-${permissionUsedHours}`;
             remarks.push(`Compensated late/early using permission hours (${permissionUsedHours}h)`);
           } else if (neededPermissionHours > 0) {
@@ -696,6 +726,16 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
             // No late/early computed; keep old behavior default
             attendanceStatus = workingHours >= minimumHours ? "Present" : "Absent";
           }
+        }
+        // A 1-2 hour shortfall can be covered by the employee's monthly permission balance.
+        else if (
+          !approvedLeave &&
+          getPermissionHoursForShortfall(workingHours, minimumHours) > 0 &&
+          currentPermissionRemaining >= getPermissionHoursForShortfall(workingHours, minimumHours)
+        ) {
+          permissionUsedHours = getPermissionHoursForShortfall(workingHours, minimumHours);
+          attendanceStatus = `Permission-${permissionUsedHours}`;
+          remarks.push(`Covered ${Number((minimumHours - workingHours).toFixed(2))}h shortfall with ${permissionUsedHours}h permission`);
         }
         // Case-2: worked < minimum but >= half day
         else if (workingHours >= halfDayHours) {
@@ -849,8 +889,67 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
           }
         }
       } else {
-        attendanceStatus = ABSENT_FULL_STATUS;
-        remarks.push("No punches");
+        if (approvedLeave) {
+          const requestedLeaveUnits = Number(getLeaveUnitsForDate(approvedLeave, dateOnly).toFixed(2));
+          let targetAllocation = approvedLeave.leaveAllocationId
+            ? allocationById.get(String(approvedLeave.leaveAllocationId)) || null
+            : null;
+
+          if (!targetAllocation && approvedLeave.leaveTypeId) {
+            targetAllocation = allocationByStaffType.get(`${emp.staffId}::${approvedLeave.leaveTypeId}`) || null;
+          }
+
+          if (!targetAllocation && approvedLeave.leaveTypeId) {
+            targetAllocation = await LeaveAllocation.findOne({
+              where: {
+                staffId: emp.staffId,
+                companyId: emp.companyId,
+                leaveTypeId: approvedLeave.leaveTypeId,
+                status: "Active",
+                effectiveFrom: { [Op.lte]: dateOnly },
+                effectiveTo: { [Op.gte]: dateOnly },
+              },
+              order: [["effectiveFrom", "DESC"]],
+              transaction,
+            });
+            if (targetAllocation) {
+              allocationById.set(String(targetAllocation.leaveAllocationId), targetAllocation);
+              allocationByStaffType.set(`${emp.staffId}::${approvedLeave.leaveTypeId}`, targetAllocation);
+            }
+          }
+
+          if (targetAllocation && requestedLeaveUnits > 0) {
+            let available = calculateAvailableFromAllocation(targetAllocation);
+            if (previousLeaveAllocationId === Number(targetAllocation.leaveAllocationId)) {
+              available += previousLeaveUsed;
+            }
+
+            if (available >= requestedLeaveUnits) {
+              leaveUsedDays = requestedLeaveUnits;
+              leaveAllocationIdUsed = targetAllocation.leaveAllocationId;
+              leaveRequestIdUsed = approvedLeave.leaveRequestId;
+              if (requestedLeaveUnits === 0.5) {
+                const halfDayType = String(approvedLeave.halfDayType || "").toLowerCase();
+                const half = halfDayType.includes("second") || halfDayType.includes("an") ? "AN" : "FN";
+                attendanceStatus = `Half-day-${half}`;
+              } else {
+                const leaveName =
+                  approvedLeave.leaveType?.name || approvedLeave.leaveType?.leaveTypeName || "Leave";
+                attendanceStatus = `Leave - ${leaveName}`;
+              }
+              remarks.push("No punches; approved leave applied");
+            } else {
+              attendanceStatus = ABSENT_FULL_STATUS;
+              remarks.push("No punches; approved leave found but insufficient leave balance");
+            }
+          } else {
+            attendanceStatus = ABSENT_FULL_STATUS;
+            remarks.push("No punches; approved leave found but no active leave allocation");
+          }
+        } else {
+          attendanceStatus = ABSENT_FULL_STATUS;
+          remarks.push("No punches");
+        }
       }
 
       if (useSplFlow) {
@@ -975,8 +1074,10 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
       };
 
       // Update remaining permission
-      const permissionDelta = Number((permissionUsedHours - previousPermissionUsed).toFixed(2));
-      const updatedRemainingPermission = Math.max(0, Math.round(currentPermissionRemaining - permissionDelta));
+      const updatedRemainingPermission = Math.max(
+        0,
+        Number((currentPermissionRemaining - permissionUsedHours).toFixed(2))
+      );
       if (updatedRemainingPermission !== Number(emp.remainingPermissionHours ?? 0)) {
         await emp.update({ remainingPermissionHours: updatedRemainingPermission }, { transaction });
       }
@@ -1082,7 +1183,7 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
 };
 
 export const startAttendanceScheduler = () => {
-  const cronExpression = "* * * * *";
+  const cronExpression = process.env.ATTENDANCE_PROCESS_CRON || "* * * * *";
   const timezone = "Asia/Kolkata";
 
   cron.schedule(

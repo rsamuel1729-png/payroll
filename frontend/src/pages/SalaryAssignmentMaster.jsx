@@ -14,7 +14,7 @@ const toNumber = (value) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
 };
-const STAFF_ROLE_KEYS = new Set(["teachingstaff", "nonteachingstaff"]);
+const STAFF_ROLE_KEYS = new Set(["teaching", "nonteaching"]);
 const normalizeRoleName = (value) => String(value || "").toLowerCase().replace(/[\s-]/g, "");
 const todayDateString = () => new Date().toISOString().slice(0, 10);
 const monthRangeFromDate = (value) => {
@@ -250,7 +250,12 @@ export default function SalaryAssignmentMaster({ userRole, selectedCompanyId }) 
 
     try {
       const params = buildFilterParams(companyId, nextFilters);
-      const res = await API.get("/employees", { params });
+      const res = await API.get("/employees", {
+        params,
+        // Express 5's simple query parser reads repeated keys as arrays, but
+        // does not unwrap Axios's default `key[]` array parameter format.
+        paramsSerializer: { indexes: null },
+      });
       const allEmployees = Array.isArray(res.data) ? res.data : [];
       const salaryAssignableEmployees = allEmployees.filter((emp) => {
         const employeeRole = normalizeRoleName(emp?.role?.roleName);

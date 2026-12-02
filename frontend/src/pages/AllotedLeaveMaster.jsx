@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ListChecks } from 'lucide-react';
+import { ListChecks, Pencil, Trash2 } from 'lucide-react';
 import { toast } from 'react-toastify';
+import Swal from 'sweetalert2';
 import API from '../api';
 import { useAuth } from '../auth/AuthContext';
 
@@ -142,6 +143,10 @@ export default function AllotedLeaveMaster({ userRole, selectedCompanyId }) {
   const [leavePolicies, setLeavePolicies] = useState([]);
   const [leavePeriods, setLeavePeriods] = useState([]);
   const [allocations, setAllocations] = useState([]);
+  const [editingAllocation, setEditingAllocation] = useState(null);
+  const [editedAllocatedLeaves, setEditedAllocatedLeaves] = useState('');
+  const [savingAllocation, setSavingAllocation] = useState(false);
+  const [deletingAllocationId, setDeletingAllocationId] = useState(null);
 
   const effectiveCompanyId = isSuperAdmin
     ? (companyScope || selectedCompanyId || '')
@@ -317,6 +322,61 @@ export default function AllotedLeaveMaster({ userRole, selectedCompanyId }) {
   const handleApplyFilters = async () => {
     setAppliedFilters(filters);
     await loadAllocations(filters);
+  };
+
+  const openEditAllocation = (allocation) => {
+    setEditingAllocation(allocation);
+    setEditedAllocatedLeaves(String(allocation.allocatedLeaves ?? 0));
+  };
+
+  const handleUpdateAllocation = async (event) => {
+    event.preventDefault();
+    if (!editingAllocation) return;
+
+    const allocatedLeaves = Number(editedAllocatedLeaves);
+    if (!Number.isFinite(allocatedLeaves) || allocatedLeaves < 0) {
+      toast.error('Allocated leaves must be a non-negative number');
+      return;
+    }
+
+    try {
+      setSavingAllocation(true);
+      await API.put(`/leaveAllocations/${editingAllocation.leaveAllocationId}`, {
+        allocatedLeaves,
+        updatedBy: user?.userId ?? user?.id ?? null,
+      });
+      toast.success('Leave allocation updated');
+      setEditingAllocation(null);
+      await loadAllocations(appliedFilters);
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Could not update leave allocation'));
+    } finally {
+      setSavingAllocation(false);
+    }
+  };
+
+  const handleDeleteAllocation = async (allocation) => {
+    const result = await Swal.fire({
+      title: 'Delete this leave allocation?',
+      text: `${employeeName(allocation.employee)} — ${allocation.leaveType?.name || allocation.leavePolicy?.name || 'Leave allocation'}. Deleting it may clear the allocation link from related leave requests.`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Delete allocation',
+      cancelButtonText: 'Cancel',
+      confirmButtonColor: '#dc2626',
+    });
+    if (!result.isConfirmed) return;
+
+    try {
+      setDeletingAllocationId(allocation.leaveAllocationId);
+      await API.delete(`/leaveAllocations/${allocation.leaveAllocationId}`);
+      toast.success('Leave allocation deleted');
+      await loadAllocations(appliedFilters);
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Could not delete leave allocation'));
+    } finally {
+      setDeletingAllocationId(null);
+    }
   };
 
   return (
@@ -584,6 +644,7 @@ export default function AllotedLeaveMaster({ userRole, selectedCompanyId }) {
           'Used',
           'Available',
           'Period',
+          'Actions',
         ]}
       >
         {filteredAllocations.map((row) => {
@@ -603,10 +664,81 @@ export default function AllotedLeaveMaster({ userRole, selectedCompanyId }) {
               <td className="py-3 px-4">
                 {leavePeriodMap.get(`${row.companyId}|${row.effectiveFrom}|${row.effectiveTo}`) || '-'}
               </td>
+              <td className="py-3 px-4">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openEditAllocation(row)}
+                    disabled={deletingAllocationId === row.leaveAllocationId}
+                    aria-label={`Edit allocation for ${employeeName(emp)}`}
+                    title="Edit allocated leaves"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-600 shadow-sm hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteAllocation(row)}
+                    disabled={deletingAllocationId === row.leaveAllocationId}
+                    aria-label={`Delete allocation for ${employeeName(emp)}`}
+                    title="Delete allocation"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-red-50 text-red-600 shadow-sm hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </td>
             </tr>
           );
         })}
       </MasterTable>
+
+      {editingAllocation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={handleUpdateAllocation}
+            className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl"
+          >
+            <h2 className="text-lg font-semibold text-slate-800">Edit Leave Allocation</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              {employeeName(editingAllocation.employee)} · {editingAllocation.leavePolicy?.name || editingAllocation.leaveType?.name || 'Leave'}
+            </p>
+            <label className="mt-5 block text-sm font-medium text-slate-700" htmlFor="allocated-leaves-edit">
+              Allocated leaves
+            </label>
+            <input
+              id="allocated-leaves-edit"
+              type="number"
+              min="0"
+              step="0.5"
+              value={editedAllocatedLeaves}
+              onChange={(event) => setEditedAllocatedLeaves(event.target.value)}
+              required
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+            />
+            <p className="mt-2 text-xs text-slate-500">
+              The backend will enforce the leave type’s allocation limit.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingAllocation(null)}
+                disabled={savingAllocation}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm text-slate-700 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingAllocation}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {savingAllocation ? 'Saving…' : 'Save changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {!loading && filteredAllocations.length === 0 ? (
         <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600">

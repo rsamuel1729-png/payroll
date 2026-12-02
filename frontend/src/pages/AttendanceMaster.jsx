@@ -8,6 +8,41 @@ import Button from "../components/ui/Button";
 
 const normalizeRole = (role) => String(role || "").replace(/\s+/g, "").toLowerCase();
 const formatDateTime = (value) => (value ? new Date(value).toLocaleString() : "-");
+const getAttendanceStatusCategory = (status) => {
+  const value = String(status || "").trim();
+  const normalized = value.toLowerCase();
+
+  if (["absent", "absent-full"].includes(normalized)) return "Absent";
+  if (normalized === "absent-half") return "Half-Day";
+  if (normalized === "present") return "Present";
+  if (normalized === "half-day" || normalized.startsWith("half-day-")) return "Half-Day";
+
+  return value;
+};
+const formatAttendanceStatusLabel = (status) => {
+  const value = String(status || "").trim();
+  const normalized = value.toLowerCase();
+
+  const category = getAttendanceStatusCategory(value);
+  if (normalized === "half-day-fn") return "Half-Day FN";
+  if (normalized === "half-day-an") return "Half-Day AN";
+  if (["Absent", "Present", "Half-Day"].includes(category)) return category;
+
+  const permissionMatch = value.match(/^permission-(\d+(?:\.\d+)?)$/i);
+  if (permissionMatch) {
+    const hours = Number(permissionMatch[1]);
+    return `Permission – ${hours} ${hours === 1 ? "hour" : "hours"}`;
+  }
+
+  if (normalized === "leave-permission-insufficient") {
+    return "Leave – Permission Insufficient";
+  }
+  if (/^leave\s*-\s*/i.test(value)) {
+    return value.replace(/^leave\s*-\s*/i, "Leave – ");
+  }
+
+  return value;
+};
 const toggleValue = (values, value) => {
   const key = String(value);
   return values.includes(key) ? values.filter((v) => v !== key) : [...values, key];
@@ -105,7 +140,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
   const [attendances, setAttendances] = useState([]);
   const [companies, setCompanies] = useState([]);
-  const [leaveTypes, setLeaveTypes] = useState([]);
+  const [leaveAllocations, setLeaveAllocations] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [statusDrafts, setStatusDrafts] = useState({});
   const [savingAttendanceId, setSavingAttendanceId] = useState(null);
@@ -157,29 +192,29 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
   useEffect(() => {
     if (!effectiveCompanyId) {
-      setLeaveTypes([]);
+      setLeaveAllocations([]);
       setHolidays([]);
       return;
     }
 
     const loadStatusDependencies = async () => {
       try {
-        const [leaveTypeRes, holidayRes] = await Promise.all([
-          API.get("/leaveTypes", { params: { companyId: effectiveCompanyId } }),
+        const [allocationRes, holidayRes] = await Promise.all([
+          API.get("/leaveAllocations", { params: { companyId: effectiveCompanyId, status: "Active" } }),
           API.get("/holidays", { params: { companyId: effectiveCompanyId } }),
         ]);
 
-        const activeLeaveTypes = (leaveTypeRes.data || []).filter(
-          (lt) => String(lt.status || "Active").toLowerCase() === "active"
+        const activeAllocations = (allocationRes.data || []).filter(
+          (allocation) => String(allocation.status || "").toLowerCase() === "active"
         );
         const activeHolidays = (holidayRes.data || []).filter(
           (h) => String(h.status || "Active").toLowerCase() === "active"
         );
 
-        setLeaveTypes(activeLeaveTypes);
+        setLeaveAllocations(activeAllocations);
         setHolidays(activeHolidays);
       } catch (err) {
-        console.error("Error loading leave types/holidays:", err);
+        console.error("Error loading leave allocations/holidays:", err);
       }
     };
 
@@ -199,7 +234,6 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         status: nextFilters.status,
         dateFrom: nextFilters.dateFrom || undefined,
         dateTo: nextFilters.dateTo || undefined,
-        q: nextFilters.q?.trim() || undefined,
       });
 
       const res = await API.get("/attendances", { params });
@@ -215,7 +249,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   useEffect(() => {
     const next = {};
     attendances.forEach((row) => {
-      next[row.attendanceId] = row.attendanceStatus || "";
+      next[row.attendanceId] = row.attendanceStatus;
     });
     setStatusDrafts(next);
   }, [attendances]);
@@ -230,29 +264,68 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
     }));
   };
 
+  const filteredAttendances = useMemo(() => {
+    const query = filters.q.trim().toLowerCase();
+    if (!query) return attendances;
+
+    return attendances.filter((row) => {
+      const employee = row.employee || {};
+      const name = [employee.firstName, employee.middleName, employee.lastName]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      const staffNumber = String(employee.staffNumber || employee.staffId || "").toLowerCase();
+
+      return name.includes(query) || staffNumber.includes(query);
+    });
+  }, [attendances, filters.q]);
+
   const statusSummary = useMemo(() => {
-    return attendances.reduce((acc, row) => {
-      const key = row.attendanceStatus || "Unknown";
+    return filteredAttendances.reduce((acc, row) => {
+      const key = formatAttendanceStatusLabel(row.attendanceStatus || "Unknown");
       acc[key] = (acc[key] || 0) + 1;
       return acc;
     }, {});
-  }, [attendances]);
+  }, [filteredAttendances]);
 
   const getStatusOptionsForDate = useCallback(
-    (attendanceDate) => {
+    (staffId, attendanceDate, currentStatus) => {
       const base = [
         { value: "Present", label: "Present" },
-        { value: "Absent", label: "Absent" },
-        { value: "Half-Day", label: "Half-Day" },
+        { value: "Absent-full", label: "Absent" },
+        { value: "Absent-half", label: "Half-Day" },
       ];
 
-      const leaveOptions = leaveTypes.map((lt) => {
-        const leaveName = String(lt.name || lt.leaveTypeName || "").trim();
-        return {
-          value: `Leave - ${leaveName}`,
-          label: `Leave - ${leaveName}`,
-        };
+      const employeeAllocations = leaveAllocations.filter((allocation) => {
+        const effectiveFrom = String(allocation.effectiveFrom || "");
+        const effectiveTo = String(allocation.effectiveTo || "");
+        return (
+          String(allocation.staffId) === String(staffId) &&
+          (!effectiveFrom || effectiveFrom <= attendanceDate) &&
+          (!effectiveTo || effectiveTo >= attendanceDate)
+        );
       });
+
+      const leaveOptions = employeeAllocations.map((allocation) => {
+        const leaveName = String(
+          allocation.leaveType?.name || allocation.leaveType?.leaveTypeName || ""
+        ).trim();
+        if (!leaveName) return null;
+        const available = Number(
+          (Number(allocation.carryForwardFromPrevious || 0) +
+            Number(allocation.totalAccruedTillDate || 0) -
+            Number(allocation.usedLeaves || 0)).toFixed(2)
+        );
+        const value = `Leave - ${leaveName}`;
+        const isCurrent = String(currentStatus || "").trim().toLowerCase() === value.toLowerCase();
+        return {
+          value,
+          label: available <= 0
+            ? `${formatAttendanceStatusLabel(value)} · Maxed out 🔴`
+            : `${formatAttendanceStatusLabel(value)} · ${available} day(s) left`,
+          disabled: available <= 0 && !isCurrent,
+        };
+      }).filter(Boolean);
 
       const holidaysForDate = holidays.filter((holiday) => {
         const holidayDate = String(holiday.holidayDate || "");
@@ -276,9 +349,21 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         }
       }
 
-      return [...base, ...leaveOptions];
+      const options = [...base, ...leaveOptions];
+      const currentValue = String(currentStatus || "").trim();
+      if (currentValue && !options.some((option) => option.value === currentValue)) {
+        options.push({
+          value: currentValue,
+          label: /^leave\s*-/i.test(currentValue)
+            ? `${formatAttendanceStatusLabel(currentValue)} · No active allocation`
+            : formatAttendanceStatusLabel(currentValue),
+          disabled: /^leave\s*-/i.test(currentValue),
+        });
+      }
+
+      return options;
     },
-    [holidays, leaveTypes]
+    [holidays, leaveAllocations]
   );
 
   const saveAttendanceStatus = async (row) => {
@@ -296,6 +381,18 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         updatedBy: user?.userId ?? user?.id ?? null,
       });
       toast.success("Attendance status updated");
+      try {
+        const allocationRes = await API.get("/leaveAllocations", {
+          params: { companyId: effectiveCompanyId, status: "Active" },
+        });
+        setLeaveAllocations(
+          (allocationRes.data || []).filter(
+            (allocation) => String(allocation.status || "").toLowerCase() === "active"
+          )
+        );
+      } catch (allocationError) {
+        console.error("Error refreshing leave balances:", allocationError);
+      }
       await fetchAttendance();
     } catch (err) {
       const message = err.response?.data?.error || "Failed to update attendance status";
@@ -401,7 +498,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
         <div className="flex justify-between items-center mt-4 gap-3">
           <div className="text-xs text-slate-600">
-            Total Records: <span className="font-semibold">{attendances.length}</span>
+            Total Records: <span className="font-semibold">{filteredAttendances.length}</span>
           </div>
           <div className="flex gap-3">
             <Button variant="secondary" onClick={resetFilters}>
@@ -443,7 +540,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         ]}
         loading={loading}
       >
-        {attendances.map((row) => {
+        {filteredAttendances.map((row) => {
           const fullName = [
             row.employee?.firstName || "",
             row.employee?.middleName || "",
@@ -460,7 +557,10 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
               <td className="py-3 px-4">
                 {canEditStatus ? (
                   <select
-                    value={statusDrafts[row.attendanceId] ?? row.attendanceStatus ?? ""}
+                    value={
+                      statusDrafts[row.attendanceId] ??
+                      row.attendanceStatus
+                    }
                     onChange={(e) =>
                       setStatusDrafts((prev) => ({
                         ...prev,
@@ -469,14 +569,23 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
                     }
                     className="w-full max-w-xs border border-gray-300 rounded px-2 py-1 text-sm"
                   >
-                    {getStatusOptionsForDate(row.attendanceDate).map((opt) => (
-                      <option key={`${row.attendanceId}-${opt.value}`} value={opt.value}>
+                    {getStatusOptionsForDate(
+                      row.staffId,
+                      row.attendanceDate,
+                      statusDrafts[row.attendanceId] ??
+                        row.attendanceStatus
+                    ).map((opt) => (
+                      <option
+                        key={`${row.attendanceId}-${opt.value}`}
+                        value={opt.value}
+                        disabled={Boolean(opt.disabled)}
+                      >
                         {opt.label}
                       </option>
                     ))}
                   </select>
                 ) : (
-                  row.attendanceStatus || "-"
+                  formatAttendanceStatusLabel(row.attendanceStatus) || "-"
                 )}
               </td>
               <td className="py-3 px-4">{formatDateTime(row.firstCheckIn)}</td>
@@ -491,7 +600,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
                     onClick={() => saveAttendanceStatus(row)}
                     disabled={
                       savingAttendanceId === row.attendanceId ||
-                      String(statusDrafts[row.attendanceId] ?? "").trim() === String(row.attendanceStatus || "").trim()
+                      String(statusDrafts[row.attendanceId] ?? "").trim() ===
+                        String(row.attendanceStatus || "").trim()
                     }
                   >
                     {savingAttendanceId === row.attendanceId ? "Saving..." : "Save"}

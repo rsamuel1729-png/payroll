@@ -5,8 +5,8 @@ const EMPLOYEE_ROLE_KEYS = new Set([
   "user",
   "staff",
   "employee",
-  "teachingstaff",
-  "nonteachingstaff",
+  "teaching",
+  "nonteaching",
   "student",
 ]);
 

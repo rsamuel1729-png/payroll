@@ -265,6 +265,9 @@ const AdminDashboard = () => {
       { id: 'department', label: t('Department Master'), icon: Building2, color: 'text-indigo-500', category: 'Organization' },
       { id: 'designation', label: t('Designation Master'), icon: Award, color: 'text-pink-500', category: 'Organization' },
       { id: 'employeeGrade', label: t('Employee Grade Master'), icon: List, color: 'text-amber-500', category: 'Organization' },
+      ...(normalizeRole(role) === 'superadmin'
+        ? [{ id: 'company', label: t('Company Master') || 'Company Master', icon: Building, color: 'text-sky-600', category: 'Organization' }]
+        : []),
 
       { id: 'attendance', label: t('Attendance Master'), icon: Activity, color: 'text-emerald-600', category: 'Attendance' },
       { id: 'overtime', label: t('Overtime Management') || 'Overtime Management', icon: AlarmClockCheck, color: 'text-orange-500', category: 'Attendance' },

@@ -1,5 +1,6 @@
 import { Op } from "sequelize";
 import db from '../models/index.js';
+import { getPermissionHoursForShortfall } from '../utils/permissionRules.js';
 
 const {
   Attendance,
@@ -14,6 +15,7 @@ const {
   LeavePeriod,
   LeaveRequest,
   LeaveType,
+  LeaveAllocation,
   Permission,
   Company,
 } = db;
@@ -21,6 +23,31 @@ const {
 
 const normalizeRole = (role) => String(role || "").replace(/\s+/g, "").toLowerCase();
 const isSuperAdminRole = (role) => normalizeRole(role) === "superadmin";
+const readAttendanceRemarkTag = (remarks, tag) => {
+  const match = String(remarks || "").match(new RegExp(`(?:^|;\\s*)${tag}=([^;]*)`, "i"));
+  return match ? match[1].trim() : null;
+};
+const removeAttendanceLeaveTags = (remarks) =>
+  String(remarks || "")
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => !/^(leaveAllocationId|leaveUsedDays|leaveRequestId|manualLeaveUsage)=/i.test(part))
+    .filter(Boolean)
+    .join("; ");
+const appendAttendanceLeaveTags = (remarks, { allocationId, usedDays, requestId, manual }) => {
+  const base = removeAttendanceLeaveTags(remarks);
+  const tags = [
+    `leaveAllocationId=${allocationId || 0}`,
+    `leaveUsedDays=${Number(usedDays || 0).toFixed(2)}`,
+    `leaveRequestId=${requestId || 0}`,
+    `manualLeaveUsage=${manual ? 1 : 0}`,
+  ];
+  return [base, ...tags].filter(Boolean).join("; ");
+};
+const attendanceLeaveUnits = (request) =>
+  String(request?.leaveCategory || "").toLowerCase() === "half day" || Number(request?.totalDays) === 0.5
+    ? 0.5
+    : 1;
 
 const getAuthContext = async (req) => {
   const userId = req.user?.id;
@@ -309,8 +336,56 @@ export const getAllAttendances = async (req, res) => {
       where.staffId = req.query.staffId;
     }
 
-    if (req.query.status) {
-      where.attendanceStatus = req.query.status;
+    const requestedStatuses = Array.isArray(req.query.status)
+      ? req.query.status
+      : req.query.status
+        ? [req.query.status]
+        : [];
+
+    if (requestedStatuses.length > 0) {
+      const statusConditions = requestedStatuses.map((requestedStatus) => {
+        const category = String(requestedStatus || "").trim().toLowerCase();
+
+        switch (category) {
+          case "present":
+            return { attendanceStatus: "Present" };
+          case "absent":
+            return {
+              attendanceStatus: { [Op.in]: ["Absent-full"] },
+            };
+          case "half-day":
+            return {
+              [Op.or]: [
+                { attendanceStatus: "Absent-half" },
+                { attendanceStatus: "Half-Day" },
+                { attendanceStatus: { [Op.like]: "Half-day-%" } },
+              ],
+            };
+          case "late":
+            return {
+              [Op.or]: [{ isLate: true }, { attendanceStatus: "Late" }],
+            };
+          case "early exit":
+            return {
+              [Op.or]: [{ isEarlyExit: true }, { attendanceStatus: "Early Exit" }],
+            };
+          case "leave":
+            return { attendanceStatus: { [Op.like]: "Leave%" } };
+          case "permission":
+            return { attendanceStatus: { [Op.like]: "Permission%" } };
+          case "holiday":
+            return { attendanceStatus: "Holiday" };
+          case "week off":
+            return { attendanceStatus: "Week Off" };
+          default:
+            return { attendanceStatus: requestedStatus };
+        }
+      });
+
+      where[Op.and] = [
+        ...(where[Op.and] || []),
+        { [Op.or]: statusConditions },
+      ];
     }
 
     if (req.query.overtimeStatus) {
@@ -431,8 +506,139 @@ export const createAttendance = async (req, res) => {
 
 // Update attendance
 export const updateAttendance = async (req, res) => {
+  const transaction = await db.sequelize.transaction();
   try {
     const payload = { ...req.body };
+    const attendance = await Attendance.findByPk(req.params.id, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!attendance) {
+      await transaction.rollback();
+      return res.status(404).json({ message: 'Attendance record not found' });
+    }
+
+    if (Object.prototype.hasOwnProperty.call(payload, "attendanceStatus")) {
+      const nextAttendanceStatus = String(payload.attendanceStatus || "").trim();
+      const previousManualUsage = readAttendanceRemarkTag(attendance.remarks, "manualLeaveUsage") === "1";
+      const previousAllocationId = Number(readAttendanceRemarkTag(attendance.remarks, "leaveAllocationId") || 0);
+      const previousLeaveUsed = Number(readAttendanceRemarkTag(attendance.remarks, "leaveUsedDays") || 0);
+
+      if (previousManualUsage && previousAllocationId && previousLeaveUsed > 0) {
+        const previousAllocation = await LeaveAllocation.findByPk(previousAllocationId, {
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (previousAllocation) {
+          const nextUsed = Math.max(0, Number(previousAllocation.usedLeaves || 0) - previousLeaveUsed);
+          await previousAllocation.update({ usedLeaves: Number(nextUsed.toFixed(2)) }, { transaction });
+        }
+      }
+
+      const leaveStatusMatch = nextAttendanceStatus.match(/^leave\\s*-\\s*(.+)$/i);
+      if (leaveStatusMatch) {
+        const requestedLeaveName = leaveStatusMatch[1].trim();
+        const allocations = await LeaveAllocation.findAll({
+          where: {
+            staffId: attendance.staffId,
+            companyId: attendance.companyId,
+            status: "Active",
+            effectiveFrom: { [Op.lte]: attendance.attendanceDate },
+            effectiveTo: { [Op.gte]: attendance.attendanceDate },
+          },
+          include: [{ model: LeaveType, as: "leaveType" }],
+          transaction,
+        });
+        const matchingAllocation = allocations.find((item) => {
+          const name = item.leaveType?.name || item.leaveType?.leaveTypeName || "";
+          return String(name).trim().toLowerCase() === requestedLeaveName.toLowerCase();
+        });
+
+        if (!matchingAllocation) {
+          await transaction.rollback();
+          return res.status(400).json({ error: "This employee has no active allocation for that leave type on this date" });
+        }
+
+        const allocation = await LeaveAllocation.findByPk(matchingAllocation.leaveAllocationId, {
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+        if (!allocation) {
+          await transaction.rollback();
+          return res.status(400).json({ error: "The leave allocation is no longer active" });
+        }
+
+        const approvedRequest = await LeaveRequest.findOne({
+          where: {
+            staffId: attendance.staffId,
+            companyId: attendance.companyId,
+            leaveTypeId: allocation.leaveTypeId,
+            status: "Approved",
+            startDate: { [Op.lte]: attendance.attendanceDate },
+            endDate: { [Op.gte]: attendance.attendanceDate },
+          },
+          transaction,
+        });
+
+        if (approvedRequest && attendanceLeaveUnits(approvedRequest) < 1) {
+          await transaction.rollback();
+          return res.status(400).json({ error: "An approved half-day request cannot be changed to a full-day leave status" });
+        }
+
+        const alreadyUsedByRequest = Boolean(approvedRequest);
+        const requiredManualUnits = alreadyUsedByRequest ? 0 : 1;
+        const available =
+          Number(allocation.carryForwardFromPrevious || 0) +
+          Number(allocation.totalAccruedTillDate || 0) -
+          Number(allocation.usedLeaves || 0);
+
+        if (requiredManualUnits > 0 && available < requiredManualUnits) {
+          await transaction.rollback();
+          return res.status(400).json({ error: "This leave allocation has no remaining balance" });
+        }
+
+        if (requiredManualUnits > 0) {
+          await allocation.update(
+            { usedLeaves: Number((Number(allocation.usedLeaves || 0) + requiredManualUnits).toFixed(2)) },
+            { transaction }
+          );
+        }
+
+        payload.attendanceStatus = `Leave - ${allocation.leaveType?.name || allocation.leaveType?.leaveTypeName}`;
+        payload.remarks = appendAttendanceLeaveTags(attendance.remarks, {
+          allocationId: allocation.leaveAllocationId,
+          usedDays: 1,
+          requestId: approvedRequest?.leaveRequestId || 0,
+          manual: !alreadyUsedByRequest,
+        });
+      } else {
+        if (/^half-day-(fn|an)$/i.test(nextAttendanceStatus)) {
+          const requiredHalf = nextAttendanceStatus.toLowerCase().endsWith("an") ? "second" : "first";
+          const approvedHalfDay = await LeaveRequest.findOne({
+            where: {
+              staffId: attendance.staffId,
+              companyId: attendance.companyId,
+              status: "Approved",
+              leaveCategory: "Half Day",
+              startDate: { [Op.lte]: attendance.attendanceDate },
+              endDate: { [Op.gte]: attendance.attendanceDate },
+            },
+            include: [{ model: LeaveType, as: "leaveType" }],
+            transaction,
+          });
+          const requestHalf = String(approvedHalfDay?.halfDayType || "").toLowerCase();
+          if (!approvedHalfDay || !requestHalf.includes(requiredHalf)) {
+            await transaction.rollback();
+            return res.status(400).json({ error: "Half-day FN/AN status requires a matching approved half-day leave request" });
+          }
+        }
+
+        if (previousManualUsage) {
+          payload.remarks = removeAttendanceLeaveTags(attendance.remarks);
+        }
+      }
+    }
 
     if (Object.prototype.hasOwnProperty.call(payload, "overtimeApprovedHours")) {
       payload.overtimeApprovedHours = roundHours(payload.overtimeApprovedHours);
@@ -457,17 +663,12 @@ export const updateAttendance = async (req, res) => {
       }
     }
 
-    const [updated] = await Attendance.update(payload, {
-      where: { attendanceId: req.params.id }
-    });
-
-    if (!updated) {
-      return res.status(404).json({ message: 'Attendance record not found' });
-    }
-
-    const attendance = await Attendance.findByPk(req.params.id);
-    res.json(attendance);
+    await attendance.update(payload, { transaction });
+    await transaction.commit();
+    const savedAttendance = await Attendance.findByPk(req.params.id);
+    res.json(savedAttendance);
   } catch (error) {
+    if (!transaction.finished) await transaction.rollback();
     res.status(500).json({ error: error.message });
   }
 };
@@ -665,6 +866,26 @@ export const processPunchesToAttendance = async (req, res) => {
       dateList.push(toDateOnly(dt));
     }
 
+    const firstMonthStart = getMonthBounds(dateFrom).start;
+    const permissionUsageBeforeRange = new Map();
+    if (firstMonthStart < dateFrom) {
+      const priorPermissions = await Permission.findAll({
+        where: {
+          companyId,
+          staffId: { [Op.in]: activeEmployees.map((employee) => employee.staffId) },
+          permissionDate: { [Op.gte]: firstMonthStart, [Op.lt]: dateFrom },
+        },
+        attributes: ["staffId", "permissionHours"],
+      });
+      for (const permission of priorPermissions) {
+        const staffKey = String(permission.staffId);
+        permissionUsageBeforeRange.set(
+          staffKey,
+          Number((Number(permissionUsageBeforeRange.get(staffKey) || 0) + Number(permission.permissionHours || 0)).toFixed(2))
+        );
+      }
+    }
+
     let created = 0;
     let updated = 0;
     let processed = 0;
@@ -684,18 +905,12 @@ export const processPunchesToAttendance = async (req, res) => {
         const month = getMonthBounds(dateOnly);
         const monthCacheKey = `${emp.staffId}::${month.key}`;
         if (!monthInitCache.has(monthCacheKey)) {
-          const monthCount = await Attendance.count({
-            where: {
-              staffId: emp.staffId,
-              attendanceDate: { [Op.between]: [month.start, month.end] },
-            },
-          });
-
-          if (monthCount === 0) {
-            const resetTo = Math.max(0, monthlyPermissionQuota);
-            remainingPermissionMap.set(String(emp.staffId), resetTo);
-            await emp.update({ remainingPermissionHours: resetTo });
-          }
+          const usedBeforeRange = dateOnly === dateFrom
+            ? Number(permissionUsageBeforeRange.get(String(emp.staffId)) || 0)
+            : 0;
+          const resetTo = Math.max(0, Number((monthlyPermissionQuota - usedBeforeRange).toFixed(2)));
+          remainingPermissionMap.set(String(emp.staffId), resetTo);
+          await emp.update({ remainingPermissionHours: resetTo });
           monthInitCache.add(monthCacheKey);
         }
 
@@ -790,7 +1005,7 @@ export const processPunchesToAttendance = async (req, res) => {
         const hasPunches = dayPunches.length > 0;
 
         const currentRemaining = Number(remainingPermissionMap.get(String(emp.staffId)) || 0);
-        const shortfallHours = Math.max(0, Number((minimumHours - workingHours).toFixed(2)));
+        const shortfallPermissionHours = getPermissionHoursForShortfall(workingHours, minimumHours);
         const approvedLeaveName = leaveMap.get(`${emp.staffId}::${dateOnly}`) || null;
 
         let permissionUsedHours = 0;
@@ -800,11 +1015,11 @@ export const processPunchesToAttendance = async (req, res) => {
           attendanceStatus = "Present";
         } else if (
           hasPunches &&
-          shortfallHours > 0 &&
-          shortfallHours <= 2 &&
-          currentRemaining >= Math.ceil(shortfallHours)
+          !approvedLeaveName &&
+          shortfallPermissionHours > 0 &&
+          currentRemaining >= shortfallPermissionHours
         ) {
-          permissionUsedHours = Math.ceil(shortfallHours);
+          permissionUsedHours = shortfallPermissionHours;
           attendanceStatus = `Permission-${permissionUsedHours}`;
         } else if (workingHours >= halfDayHours) {
           if (approvedLeaveName) {
@@ -871,10 +1086,7 @@ export const processPunchesToAttendance = async (req, res) => {
         if (existing) {
           const prevPermUsed = parsePermissionUsedHours(existing.remarks);
           const deltaPerm = permissionUsedHours - prevPermUsed;
-          const newRemaining = Math.max(
-            0,
-            Math.round(currentRemaining - deltaPerm)
-          );
+          const newRemaining = Math.max(0, Number((currentRemaining - permissionUsedHours).toFixed(2)));
           remainingPermissionMap.set(String(emp.staffId), newRemaining);
           await emp.update({ remainingPermissionHours: newRemaining });
           permissionConsumedHours += Math.max(0, deltaPerm);
@@ -913,7 +1125,7 @@ export const processPunchesToAttendance = async (req, res) => {
           }
           updated += 1;
         } else {
-          const newRemaining = Math.max(0, Math.round(currentRemaining - permissionUsedHours));
+          const newRemaining = Math.max(0, Number((currentRemaining - permissionUsedHours).toFixed(2)));
           remainingPermissionMap.set(String(emp.staffId), newRemaining);
           await emp.update({ remainingPermissionHours: newRemaining });
           permissionConsumedHours += permissionUsedHours;

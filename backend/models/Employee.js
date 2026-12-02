@@ -130,7 +130,7 @@ export default (sequelize) => {
     },
 
     isOvertimeApplicable: { type: DataTypes.BOOLEAN, defaultValue: false },
-    remainingPermissionHours: { type: DataTypes.INTEGER, allowNull: true, defaultValue: 0 },
+    remainingPermissionHours: { type: DataTypes.DECIMAL(6, 2), allowNull: true, defaultValue: 0 },
 
     // ── Salary & Bank Details ──────────────────────────────────────
     basicSalary:        { type: DataTypes.DECIMAL(12, 2), allowNull: true },

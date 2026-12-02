@@ -9,10 +9,11 @@ const normalizeFilterValues = (value) => {
 };
 
 const buildInFilter = (value, parser = (item) => item) => {
+  console.log("message");
   const parsed = normalizeFilterValues(value)
     .map((item) => parser(item))
     .filter((item) => item !== null && item !== undefined && item !== '');
-
+  console.log("message",parsed);
   if (parsed.length === 0) return undefined;
   if (parsed.length === 1) return parsed[0];
   return { [db.Sequelize.Op.in]: parsed };
@@ -30,7 +31,9 @@ const buildWhere = (query = {}) => {
     return Number.isInteger(parsed) ? parsed : undefined;
   });
   const departmentId = buildInFilter(query.departmentId, (item) => {
+    
     const parsed = Number.parseInt(item, 10);
+   
     return Number.isInteger(parsed) ? parsed : undefined;
   });
   const designationId = buildInFilter(query.designationId, (item) => {
@@ -72,7 +75,16 @@ const resolveRoleIdFromStaffNumber = async (staffNumber) => {
 // Get all employees
 export const getAllEmployees = async (req, res) => {
   try {
+    console.log("request:",req.query);
+     const departmentId = buildInFilter(req.query.departmentId, (item) => {
+    
+    const parsed = Number.parseInt(item, 10);
+   
+    return Number.isInteger(parsed) ? parsed : undefined;
+  });
+ 
     const employees = await Employee.findAll({
+      
       where: buildWhere(req.query),
       include: [
         { model: db.Department, as: 'department', required: false },

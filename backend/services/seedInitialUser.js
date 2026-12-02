@@ -25,7 +25,7 @@ const INITIAL_USER = {
 
 export const seedInitialUser = async (db) => {
   const { User, Role, Company } = db;
-
+let seedStep = "company";
   try {
     if (!User || !Role || !Company) {
       console.warn("[Seeder] Required models missing; skipping seed.");
@@ -36,13 +36,14 @@ export const seedInitialUser = async (db) => {
       where: { companyId: INITIAL_COMPANY.companyId },
       defaults: INITIAL_COMPANY,
     });
-
+    seedStep = "role";
     const [role] = await Role.findOrCreate({
       where: { roleId: INITIAL_ROLE.roleId },
       defaults: INITIAL_ROLE,
     });
 
     const hashedPassword = await hashPassword(INITIAL_USER.password);
+    seedStep = "user";
     const existingUser = await User.findOne({
       where: {
         [Op.or]: [
@@ -73,7 +74,12 @@ export const seedInitialUser = async (db) => {
     }
 
     console.log("[Seeder] Initial super admin user ensured.");
-  } catch (error) {
-    console.error("[Seeder] Failed:", error.message);
-  }
+ } catch (error) {
+  console.error(`[Seeder] Failed during ${seedStep}:`, error.name, error.message);
+  console.error(
+    "[Seeder] Details:",
+    error.errors?.map(({ path, message }) => ({ path, message }))
+  );
+  console.error("[Seeder] Database detail:", error.original?.sqlMessage);
+}
 };
