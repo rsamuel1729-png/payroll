@@ -140,6 +140,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
   const [attendances, setAttendances] = useState([]);
   const [companies, setCompanies] = useState([]);
+  const [departments, setDepartments] = useState([]);
   const [leaveAllocations, setLeaveAllocations] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [statusDrafts, setStatusDrafts] = useState({});
@@ -149,6 +150,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   const [filters, setFilters] = useState({
     companyId: selectedCompanyId || "",
     status: [],
+    departmentId: "",
     dateFrom: "",
     dateTo: "",
     q: "",
@@ -192,6 +194,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
   useEffect(() => {
     if (!effectiveCompanyId) {
+      setDepartments([]);
       setLeaveAllocations([]);
       setHolidays([]);
       return;
@@ -199,11 +202,15 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
     const loadStatusDependencies = async () => {
       try {
-        const [allocationRes, holidayRes] = await Promise.all([
+        const [departmentRes, allocationRes, holidayRes] = await Promise.all([
+          API.get("/departments", { params: { companyId: effectiveCompanyId } }),
           API.get("/leaveAllocations", { params: { companyId: effectiveCompanyId, status: "Active" } }),
           API.get("/holidays", { params: { companyId: effectiveCompanyId } }),
         ]);
 
+        const activeDepartments = (departmentRes.data || []).filter(
+          (department) => String(department.status || "Active").toLowerCase() === "active"
+        );
         const activeAllocations = (allocationRes.data || []).filter(
           (allocation) => String(allocation.status || "").toLowerCase() === "active"
         );
@@ -211,14 +218,19 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
           (h) => String(h.status || "Active").toLowerCase() === "active"
         );
 
+        setDepartments(activeDepartments);
         setLeaveAllocations(activeAllocations);
         setHolidays(activeHolidays);
       } catch (err) {
-        console.error("Error loading leave allocations/holidays:", err);
+        console.error("Error loading attendance filters:", err);
       }
     };
 
     loadStatusDependencies();
+  }, [effectiveCompanyId]);
+
+  useEffect(() => {
+    setFilters((prev) => (prev.departmentId ? { ...prev, departmentId: "" } : prev));
   }, [effectiveCompanyId]);
 
   const fetchAttendance = useCallback(async (nextFilters = filters) => {
@@ -232,6 +244,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
       const params = buildQueryParams({
         companyId: effectiveCompanyId,
         status: nextFilters.status,
+        departmentId: nextFilters.departmentId || undefined,
         dateFrom: nextFilters.dateFrom || undefined,
         dateTo: nextFilters.dateTo || undefined,
       });
@@ -258,6 +271,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
     setFilters((prev) => ({
       companyId: prev.companyId || selectedCompanyId || "",
       status: [],
+      departmentId: "",
       dateFrom: "",
       dateTo: "",
       q: "",
@@ -433,7 +447,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
             </div>
           )}
 
-          <div className="lg:col-span-2">
+          <div className={isSuperAdmin ? "lg:col-span-3" : "lg:col-span-5"}>
             <FilterDropdown
               label="Status"
               isOpen={openStatusFilter}
@@ -473,7 +487,6 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
               }
             />
           </div>
-          <br></br>
           <Input
             label="Date From"
             type="date"
@@ -487,6 +500,22 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
             value={filters.dateTo}
             onChange={(e) => setFilters((p) => ({ ...p, dateTo: e.target.value }))}
           />
+
+          <div>
+            <label className="block font-medium text-gray-700 mb-2">Department</label>
+            <select
+              value={filters.departmentId}
+              onChange={(e) => setFilters((p) => ({ ...p, departmentId: e.target.value }))}
+              className="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+            >
+              <option value="">All Departments</option>
+              {departments.map((department) => (
+                <option key={department.departmentId} value={department.departmentId}>
+                  {department.departmentName}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <Input
             label="Staff Search"
