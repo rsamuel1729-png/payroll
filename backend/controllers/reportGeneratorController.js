@@ -1,6 +1,7 @@
 import { Op } from 'sequelize';
 import db from '../models/index.js';
 import { getReportCatalog, getReportDefinition } from '../services/reportCatalogService.js';
+import { combineAttendanceHalfStatuses } from '../utils/attendanceStatusSplit.js';
 
 const { Attendance, Department, Employee, EmployeeLoan, LeaveRequest, LeaveType, Permission, SalaryGeneration } = db;
 
@@ -107,7 +108,7 @@ const queryAttendanceRows = async (filters) => {
     staffNumber: row.employee?.staffNumber || '',
     employeeName: formatPersonName(row.employee),
     department: row.employee?.department?.departmentName || '',
-    status: row.attendanceStatus,
+    status: combineAttendanceHalfStatuses(row.forenoonStatus, row.afternoonStatus),
     checkIn: row.firstCheckIn || '',
     checkOut: row.lastCheckOut || '',
     workingHours: row.workingHours || 0,

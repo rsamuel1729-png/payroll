@@ -135,11 +135,15 @@ export default (sequelize) => {
     },
 
     // Status & flags
-    attendanceStatus: {
+    // Split daily status by half-day.
+    forenoonStatus: {
       type: DataTypes.STRING(100),
       allowNull: false,
-      defaultValue: 'Present',
-      comment: 'Free-text status (e.g., "Present", "Permission", "Leave - Sick Leave")',
+    },
+
+    afternoonStatus: {
+      type: DataTypes.STRING(100),
+      allowNull: false,
     },
 
     isLate: {
@@ -250,10 +254,6 @@ export default (sequelize) => {
       {
         fields: ['companyId', 'attendanceDate'],
         name: 'idx_company_attendance_date',
-      },
-      {
-        fields: ['attendanceStatus'],
-        name: 'idx_attendance_status',
       },
       {
         fields: ['shiftTypeId'],

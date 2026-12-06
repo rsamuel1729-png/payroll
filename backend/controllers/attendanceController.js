@@ -1,6 +1,7 @@
 import { Op } from "sequelize";
 import db from '../models/index.js';
 import { getPermissionHoursForShortfall } from '../utils/permissionRules.js';
+import { combineAttendanceHalfStatuses, splitAttendanceStatus } from '../utils/attendanceStatusSplit.js';
 
 const {
   Attendance,
@@ -348,37 +349,48 @@ export const getAllAttendances = async (req, res) => {
 
         switch (category) {
           case "present":
-            return { attendanceStatus: "Present" };
+            return { forenoonStatus: "Present", afternoonStatus: "Present" };
           case "absent":
             return {
-              attendanceStatus: { [Op.in]: ["Absent-full"] },
+              forenoonStatus: "Absent",
+              afternoonStatus: "Absent",
             };
           case "half-day":
             return {
               [Op.or]: [
-                { attendanceStatus: "Absent-half" },
-                { attendanceStatus: "Half-Day" },
-                { attendanceStatus: { [Op.like]: "Half-day-%" } },
+                { [Op.and]: [{ forenoonStatus: "Present" }, { afternoonStatus: "Absent" }] },
+                { [Op.and]: [{ forenoonStatus: "Absent" }, { afternoonStatus: "Present" }] },
+                { [Op.and]: [{ forenoonStatus: { [Op.like]: "Leave - %" } }, { afternoonStatus: "Present" }] },
+                { [Op.and]: [{ forenoonStatus: "Present" }, { afternoonStatus: { [Op.like]: "Leave - %" } }] },
               ],
             };
           case "late":
-            return {
-              [Op.or]: [{ isLate: true }, { attendanceStatus: "Late" }],
-            };
+            return { isLate: true };
           case "early exit":
-            return {
-              [Op.or]: [{ isEarlyExit: true }, { attendanceStatus: "Early Exit" }],
-            };
+            return { isEarlyExit: true };
           case "leave":
-            return { attendanceStatus: { [Op.like]: "Leave%" } };
+            return {
+              forenoonStatus: { [Op.like]: "Leave - %" },
+              afternoonStatus: { [Op.like]: "Leave - %" },
+            };
           case "permission":
-            return { attendanceStatus: { [Op.like]: "Permission%" } };
+            return {
+              [Op.or]: [
+                { forenoonStatus: { [Op.like]: "Permission%" } },
+                { afternoonStatus: { [Op.like]: "Permission%" } },
+              ],
+            };
           case "holiday":
-            return { attendanceStatus: "Holiday" };
+            return { forenoonStatus: "Holiday", afternoonStatus: "Holiday" };
           case "week off":
-            return { attendanceStatus: "Week Off" };
+            return { forenoonStatus: "Week Off", afternoonStatus: "Week Off" };
           default:
-            return { attendanceStatus: requestedStatus };
+            return {
+              [Op.or]: [
+                { forenoonStatus: requestedStatus },
+                { afternoonStatus: requestedStatus },
+              ],
+            };
         }
       });
 
@@ -497,7 +509,23 @@ export const getAttendanceById = async (req, res) => {
 // Create new attendance record
 export const createAttendance = async (req, res) => {
   try {
-    const attendance = await Attendance.create(req.body);
+    const payload = { ...req.body };
+    if (!payload.forenoonStatus || !payload.afternoonStatus) {
+      const splitStatuses = splitAttendanceStatus({
+        status: payload.attendanceStatus || 'Absent-full',
+        attendanceDate: payload.attendanceDate,
+        firstCheckIn: payload.firstCheckIn,
+        lastCheckOut: payload.lastCheckOut,
+        shiftStartTime: payload.scheduledStartTime,
+        shiftEndTime: payload.scheduledEndTime,
+        isLate: payload.isLate,
+        isEarlyExit: payload.isEarlyExit,
+      });
+      payload.forenoonStatus = payload.forenoonStatus || splitStatuses.forenoonStatus;
+      payload.afternoonStatus = payload.afternoonStatus || splitStatuses.afternoonStatus;
+    }
+    delete payload.attendanceStatus;
+    const attendance = await Attendance.create(payload);
     res.status(201).json(attendance);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -517,6 +545,19 @@ export const updateAttendance = async (req, res) => {
     if (!attendance) {
       await transaction.rollback();
       return res.status(404).json({ message: 'Attendance record not found' });
+    }
+
+    const hasSplitStatusInput =
+      Object.prototype.hasOwnProperty.call(payload, 'forenoonStatus') ||
+      Object.prototype.hasOwnProperty.call(payload, 'afternoonStatus');
+    let splitLeaveTypeName = null;
+    if (hasSplitStatusInput) {
+      payload.forenoonStatus = String(payload.forenoonStatus ?? attendance.forenoonStatus ?? '').trim();
+      payload.afternoonStatus = String(payload.afternoonStatus ?? attendance.afternoonStatus ?? '').trim();
+      payload.attendanceStatus = combineAttendanceHalfStatuses(
+        payload.forenoonStatus,
+        payload.afternoonStatus
+      );
     }
 
     if (Object.prototype.hasOwnProperty.call(payload, "attendanceStatus")) {
@@ -606,6 +647,10 @@ export const updateAttendance = async (req, res) => {
         }
 
         payload.attendanceStatus = `Leave - ${allocation.leaveType?.name || allocation.leaveType?.leaveTypeName}`;
+        if (hasSplitStatusInput) {
+          payload.forenoonStatus = payload.attendanceStatus;
+          payload.afternoonStatus = payload.attendanceStatus;
+        }
         payload.remarks = appendAttendanceLeaveTags(attendance.remarks, {
           allocationId: allocation.leaveAllocationId,
           usedDays: 1,
@@ -632,12 +677,44 @@ export const updateAttendance = async (req, res) => {
             await transaction.rollback();
             return res.status(400).json({ error: "Half-day FN/AN status requires a matching approved half-day leave request" });
           }
+          splitLeaveTypeName = approvedHalfDay.leaveType?.name || approvedHalfDay.leaveType?.leaveTypeName || 'Leave';
+
+          if (hasSplitStatusInput) {
+            const leaveSideStatus = payload.forenoonStatus.toLowerCase().startsWith('leave - ')
+              ? payload.forenoonStatus
+              : payload.afternoonStatus.toLowerCase().startsWith('leave - ')
+                ? payload.afternoonStatus
+                : '';
+            const requestedLeaveName = leaveSideStatus.replace(/^leave\s*-\s*/i, '').trim();
+            if (requestedLeaveName && requestedLeaveName.toLowerCase() !== splitLeaveTypeName.toLowerCase()) {
+              await transaction.rollback();
+              return res.status(400).json({ error: 'Half-day leave status must match the approved leave type' });
+            }
+            if (requiredHalf === 'first') payload.forenoonStatus = `Leave - ${splitLeaveTypeName}`;
+            else payload.afternoonStatus = `Leave - ${splitLeaveTypeName}`;
+          }
         }
 
         if (previousManualUsage) {
           payload.remarks = removeAttendanceLeaveTags(attendance.remarks);
         }
       }
+    }
+
+    if (!hasSplitStatusInput && Object.prototype.hasOwnProperty.call(payload, 'attendanceStatus')) {
+      const splitStatuses = splitAttendanceStatus({
+        status: payload.attendanceStatus,
+        attendanceDate: attendance.attendanceDate,
+        leaveTypeName: splitLeaveTypeName,
+        firstCheckIn: attendance.firstCheckIn,
+        lastCheckOut: attendance.lastCheckOut,
+        shiftStartTime: attendance.scheduledStartTime,
+        shiftEndTime: attendance.scheduledEndTime,
+        isLate: attendance.isLate,
+        isEarlyExit: attendance.isEarlyExit,
+      });
+      payload.forenoonStatus = splitStatuses.forenoonStatus;
+      payload.afternoonStatus = splitStatuses.afternoonStatus;
     }
 
     if (Object.prototype.hasOwnProperty.call(payload, "overtimeApprovedHours")) {
@@ -663,6 +740,7 @@ export const updateAttendance = async (req, res) => {
       }
     }
 
+    delete payload.attendanceStatus;
     await attendance.update(payload, { transaction });
     await transaction.commit();
     const savedAttendance = await Attendance.findByPk(req.params.id);
@@ -1065,7 +1143,16 @@ export const processPunchesToAttendance = async (req, res) => {
           workingHours: Number((workingHours + permissionUsedHours).toFixed(2)),
           breakHours: Number(breakHours.toFixed(2)),
           ...overtimeFields,
-          attendanceStatus,
+          ...splitAttendanceStatus({
+            status: attendanceStatus,
+            attendanceDate: dateOnly,
+            firstCheckIn,
+            lastCheckOut,
+            shiftStartTime: scheduledStart,
+            shiftEndTime: scheduledEnd,
+            isLate,
+            isEarlyExit,
+          }),
           isLate,
           lateByMinutes,
           isEarlyExit,
@@ -1197,15 +1284,19 @@ export const fetchMonthAttendance = async (req, res) => {
 
     const attendances = await Attendance.findAll({
       where,
-      attributes: ["attendanceDate", "attendanceStatus"], // only needed fields
+      attributes: ["attendanceDate", "forenoonStatus", "afternoonStatus"],
       order: [["attendanceDate", "ASC"]],
       raw: true, // faster, plain objects
     });
 
-    // Format response as simple { "YYYY-MM-DD": "Present", ... }
+    // Keep the calendar response shape while deriving its legacy single label
+    // from the two half-day values.
     const formatted = {};
     attendances.forEach((att) => {
-      formatted[att.attendanceDate] = att.attendanceStatus;
+      formatted[att.attendanceDate] = combineAttendanceHalfStatuses(
+        att.forenoonStatus,
+        att.afternoonStatus
+      );
     });
 
     res.json({

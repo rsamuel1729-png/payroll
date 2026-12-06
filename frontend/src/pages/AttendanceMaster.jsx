@@ -43,6 +43,19 @@ const formatAttendanceStatusLabel = (status) => {
 
   return value;
 };
+const formatHalfStatusLabel = (status) => {
+  const value = String(status || "").trim();
+  const normalized = value.toLowerCase();
+  if (normalized === "present") return "P";
+  if (normalized === "absent" || normalized === "absent-full") return "A";
+  if (normalized === "holiday") return "H";
+  if (normalized === "week off") return "WO";
+  const permissionMatch = value.match(/^permission-(\d+(?:\.\d+)?)$/i);
+  if (permissionMatch) return `PER ${permissionMatch[1]}`;
+  if (/^leave\s*-\s*/i.test(value)) return `L-${value.replace(/^leave\s*-\s*/i, "")}`;
+  return value;
+};
+
 const toggleValue = (values, value) => {
   const key = String(value);
   return values.includes(key) ? values.filter((v) => v !== key) : [...values, key];
@@ -262,7 +275,10 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   useEffect(() => {
     const next = {};
     attendances.forEach((row) => {
-      next[row.attendanceId] = row.attendanceStatus;
+      next[row.attendanceId] = {
+        forenoonStatus: row.forenoonStatus || "",
+        afternoonStatus: row.afternoonStatus || "",
+      };
     });
     setStatusDrafts(next);
   }, [attendances]);
@@ -296,7 +312,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
   const statusSummary = useMemo(() => {
     return filteredAttendances.reduce((acc, row) => {
-      const key = formatAttendanceStatusLabel(row.attendanceStatus || "Unknown");
+      const splitLabel = [row.forenoonStatus, row.afternoonStatus].filter(Boolean).join(" / ");
+      const key = formatAttendanceStatusLabel(splitLabel || "Unknown");
       acc[key] = (acc[key] || 0) + 1;
       return acc;
     }, {});
@@ -305,9 +322,13 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   const getStatusOptionsForDate = useCallback(
     (staffId, attendanceDate, currentStatus) => {
       const base = [
-        { value: "Present", label: "Present" },
-        { value: "Absent-full", label: "Absent" },
-        { value: "Absent-half", label: "Half-Day" },
+        { value: "Present", label: "P" },
+        { value: "Absent", label: "A" },
+        { value: "Permission-1", label: "PER 1" },
+        { value: "Permission-1.5", label: "PER 1.5" },
+        { value: "Permission-2", label: "PER 2" },
+        { value: "Holiday", label: "H" },
+        { value: "Week Off", label: "WO" },
       ];
 
       const employeeAllocations = leaveAllocations.filter((allocation) => {
@@ -335,8 +356,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         return {
           value,
           label: available <= 0
-            ? `${formatAttendanceStatusLabel(value)} · Maxed out 🔴`
-            : `${formatAttendanceStatusLabel(value)} · ${available} day(s) left`,
+            ? `${formatHalfStatusLabel(value)} · Maxed out 🔴`
+            : `${formatHalfStatusLabel(value)} · ${available} day(s) left`,
           disabled: available <= 0 && !isCurrent,
         };
       }).filter(Boolean);
@@ -369,8 +390,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         options.push({
           value: currentValue,
           label: /^leave\s*-/i.test(currentValue)
-            ? `${formatAttendanceStatusLabel(currentValue)} · No active allocation`
-            : formatAttendanceStatusLabel(currentValue),
+            ? `${formatHalfStatusLabel(currentValue)} · No active allocation`
+            : formatHalfStatusLabel(currentValue),
           disabled: /^leave\s*-/i.test(currentValue),
         });
       }
@@ -382,16 +403,19 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
   const saveAttendanceStatus = async (row) => {
     if (!canEditStatus) return;
-    const nextStatus = String(statusDrafts[row.attendanceId] || "").trim();
-    if (!nextStatus) {
-      toast.error("Select attendance status");
+    const draft = statusDrafts[row.attendanceId] || {};
+    const forenoonStatus = String(draft.forenoonStatus || "").trim();
+    const afternoonStatus = String(draft.afternoonStatus || "").trim();
+    if (!forenoonStatus || !afternoonStatus) {
+      toast.error("Select both half-day statuses");
       return;
     }
 
     try {
       setSavingAttendanceId(row.attendanceId);
       await API.put(`/attendances/${row.attendanceId}`, {
-        attendanceStatus: nextStatus,
+        forenoonStatus,
+        afternoonStatus,
         updatedBy: user?.userId ?? user?.id ?? null,
       });
       toast.success("Attendance status updated");
@@ -559,7 +583,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
           "Date",
           "Staff No",
           "Staff Name",
-          "Attendance Status",
+          "Forenoon",
+          "Afternoon",
           "First Check-In",
           "Last Check-Out",
           "Working Hrs",
@@ -570,6 +595,9 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         loading={loading}
       >
         {filteredAttendances.map((row) => {
+          const draft = statusDrafts[row.attendanceId] || {};
+          const forenoonStatus = draft.forenoonStatus ?? row.forenoonStatus ?? "";
+          const afternoonStatus = draft.afternoonStatus ?? row.afternoonStatus ?? "";
           const fullName = [
             row.employee?.firstName || "",
             row.employee?.middleName || "",
@@ -586,35 +614,53 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
               <td className="py-3 px-4">
                 {canEditStatus ? (
                   <select
-                    value={
-                      statusDrafts[row.attendanceId] ??
-                      row.attendanceStatus
-                    }
+                    value={forenoonStatus}
                     onChange={(e) =>
                       setStatusDrafts((prev) => ({
                         ...prev,
-                        [row.attendanceId]: e.target.value,
+                        [row.attendanceId]: {
+                          ...prev[row.attendanceId],
+                          forenoonStatus: e.target.value,
+                        },
                       }))
                     }
-                    className="w-full max-w-xs border border-gray-300 rounded px-2 py-1 text-sm"
+                    className="w-full min-w-24 border border-gray-300 rounded px-2 py-1 text-sm"
+                    aria-label={`Forenoon status for ${fullName}`}
                   >
-                    {getStatusOptionsForDate(
-                      row.staffId,
-                      row.attendanceDate,
-                      statusDrafts[row.attendanceId] ??
-                        row.attendanceStatus
-                    ).map((opt) => (
-                      <option
-                        key={`${row.attendanceId}-${opt.value}`}
-                        value={opt.value}
-                        disabled={Boolean(opt.disabled)}
-                      >
+                    {getStatusOptionsForDate(row.staffId, row.attendanceDate, forenoonStatus).map((opt) => (
+                      <option key={`fn-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
                         {opt.label}
                       </option>
                     ))}
                   </select>
                 ) : (
-                  formatAttendanceStatusLabel(row.attendanceStatus) || "-"
+                  formatHalfStatusLabel(row.forenoonStatus) || "-"
+                )}
+              </td>
+              <td className="py-3 px-4">
+                {canEditStatus ? (
+                  <select
+                    value={afternoonStatus}
+                    onChange={(e) =>
+                      setStatusDrafts((prev) => ({
+                        ...prev,
+                        [row.attendanceId]: {
+                          ...prev[row.attendanceId],
+                          afternoonStatus: e.target.value,
+                        },
+                      }))
+                    }
+                    className="w-full min-w-24 border border-gray-300 rounded px-2 py-1 text-sm"
+                    aria-label={`Afternoon status for ${fullName}`}
+                  >
+                    {getStatusOptionsForDate(row.staffId, row.attendanceDate, afternoonStatus).map((opt) => (
+                      <option key={`an-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  formatHalfStatusLabel(row.afternoonStatus) || "-"
                 )}
               </td>
               <td className="py-3 px-4">{formatDateTime(row.firstCheckIn)}</td>
@@ -629,8 +675,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
                     onClick={() => saveAttendanceStatus(row)}
                     disabled={
                       savingAttendanceId === row.attendanceId ||
-                      String(statusDrafts[row.attendanceId] ?? "").trim() ===
-                        String(row.attendanceStatus || "").trim()
+                      (forenoonStatus === String(row.forenoonStatus || "").trim() &&
+                        afternoonStatus === String(row.afternoonStatus || "").trim())
                     }
                   >
                     {savingAttendanceId === row.attendanceId ? "Saving..." : "Save"}

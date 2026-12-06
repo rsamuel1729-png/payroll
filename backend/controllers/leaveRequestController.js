@@ -1,4 +1,5 @@
 import db from '../models/index.js';
+import { combineAttendanceHalfStatuses, splitAttendanceStatus } from '../utils/attendanceStatusSplit.js';
 const { Op } = db.Sequelize;
 
 const { LeaveRequest, LeaveRequestHistory, LeaveAllocation, Attendance, sequelize } = db;
@@ -106,7 +107,20 @@ const reconcileApprovedLeaveAttendance = async ({ leaveRequest, transaction, upd
       leaveUnits === 0.5
         ? `Half-day-${getHalfDayCode(leaveRequest.halfDayType)}`
         : buildApprovedAttendanceStatus(leaveRequest);
-    const currentStatus = String(attendance?.attendanceStatus || '').trim();
+    const splitStatuses = splitAttendanceStatus({
+      status: nextStatus,
+      leaveTypeName: leaveRequest.leaveType?.name || leaveRequest.leaveType?.leaveTypeName,
+      halfDayType: leaveRequest.halfDayType,
+      firstCheckIn: attendance?.firstCheckIn,
+      lastCheckOut: attendance?.lastCheckOut,
+      shiftStartTime: attendance?.scheduledStartTime,
+      shiftEndTime: attendance?.scheduledEndTime,
+      isLate: attendance?.isLate,
+      isEarlyExit: attendance?.isEarlyExit,
+    });
+    const currentStatus = String(
+      combineAttendanceHalfStatuses(attendance?.forenoonStatus, attendance?.afternoonStatus) || ''
+    ).trim();
     const currentRequestId = String(
       String(attendance?.remarks || '').match(/(?:^|;\s*)leaveRequestId=([0-9]+)/i)?.[1] || ''
     );
@@ -132,7 +146,7 @@ const reconcileApprovedLeaveAttendance = async ({ leaveRequest, transaction, upd
     if (attendance) {
       await attendance.update(
         {
-          attendanceStatus: nextStatus,
+          ...splitStatuses,
           remarks: nextRemarks,
           updatedBy: updatedBy ?? attendance.updatedBy ?? null,
         },
@@ -144,7 +158,7 @@ const reconcileApprovedLeaveAttendance = async ({ leaveRequest, transaction, upd
           staffId: leaveRequest.staffId,
           companyId: leaveRequest.companyId,
           attendanceDate: dateOnly,
-          attendanceStatus: nextStatus,
+          ...splitStatuses,
           workingHours: 0,
           totalCheckIns: 0,
           totalCheckOuts: 0,

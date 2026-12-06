@@ -5,6 +5,7 @@ import {
   getPermissionHoursForShortfall,
   getPermissionTierForShortfall,
 } from "../utils/permissionRules.js";
+import { splitAttendanceStatus } from "../utils/attendanceStatusSplit.js";
 
 const {
   Attendance,
@@ -528,6 +529,7 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
 
     let autoLeaveRequestPayload = null;
     let autoLeaveRequestSignature = null;
+    let autoLeaveTypeName = null;
 
       if (companyHoliday) {
         attendanceStatus = "Holiday";
@@ -645,6 +647,7 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
             const pick = await pickCLorELAllocation(neededLeaveUnits);
 
             if (pick) {
+              autoLeaveTypeName = pick.leaveType?.name || pick.leaveType?.leaveTypeName || "Leave";
               leaveUsedDays = neededLeaveUnits;
               leaveAllocationIdUsed = pick.allocation.leaveAllocationId;
 
@@ -1055,7 +1058,6 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
         workingHours: effectiveWorkingHours,
         breakHours: 0,
         overtimeHours,
-        attendanceStatus,
         isLate,
         lateByMinutes,
         isEarlyExit,
@@ -1072,6 +1074,23 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
           `rawWorkingHours=${Number(workingHours.toFixed(2))}`,
         ].join("; "),
       };
+
+      const splitStatuses = splitAttendanceStatus({
+        status: attendanceStatus,
+        leaveTypeName:
+          approvedLeave?.leaveType?.name ||
+          approvedLeave?.leaveType?.leaveTypeName ||
+          autoLeaveTypeName,
+        halfDayType: approvedLeave?.halfDayType || autoLeaveRequestPayload?.halfDayType,
+        firstCheckIn,
+        lastCheckOut,
+        shiftStartTime: scheduledStart,
+        shiftEndTime: scheduledEnd,
+        isLate,
+        isEarlyExit,
+      });
+      payload.forenoonStatus = splitStatuses.forenoonStatus;
+      payload.afternoonStatus = splitStatuses.afternoonStatus;
 
       // Update remaining permission
       const updatedRemainingPermission = Math.max(

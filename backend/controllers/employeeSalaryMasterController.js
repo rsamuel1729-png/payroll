@@ -1,4 +1,5 @@
 import db from '../models/index.js';
+import { combineAttendanceHalfStatuses } from '../utils/attendanceStatusSplit.js';
 import formulaEvaluator from './formulaEvaluator.js';
 
 const { EmployeeSalaryMaster, EmployeeSalaryComponent, SalaryComponent, Employee, User, Attendance, LeaveType } = db;
@@ -319,7 +320,7 @@ const buildFormulaContext = async ({
           [db.Sequelize.Op.between]: [resolvedPayPeriodStart, resolvedPayPeriodEnd],
         },
       },
-      attributes: ['attendanceStatus'],
+      attributes: ['forenoonStatus', 'afternoonStatus'],
       transaction,
     });
 
@@ -333,7 +334,7 @@ const buildFormulaContext = async ({
     let computedHolidayDays = 0;
 
     for (const row of attendanceRows) {
-      const statusRaw = String(row.attendanceStatus || '').trim();
+      const statusRaw = String(combineAttendanceHalfStatuses(row.forenoonStatus, row.afternoonStatus)).trim();
       const status = normalizeText(statusRaw);
       const split = getAttendanceDaySplit(statusRaw);
       if (split) {

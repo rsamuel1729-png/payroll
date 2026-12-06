@@ -3,6 +3,7 @@ import PDFDocument from 'pdfkit';
 import { readFile } from 'fs/promises';
 import formulaEvaluator from './formulaEvaluator.js';
 import db from '../models/index.js';
+import { combineAttendanceHalfStatuses } from '../utils/attendanceStatusSplit.js';
 import { sendMail } from '../services/mailService.js';
 
 const {
@@ -485,8 +486,9 @@ const buildAttendanceSummary = ({ attendanceRows, leaveTypeByName, daysInMonth }
   const unpaidLeaveTypeBreakdown = {};
 
   for (const row of attendanceRows) {
-    const status = normalize(row.attendanceStatus);
-    const split = getAttendanceDaySplit(row.attendanceStatus);
+    const attendanceStatus = combineAttendanceHalfStatuses(row.forenoonStatus, row.afternoonStatus);
+    const status = normalize(attendanceStatus);
+    const split = getAttendanceDaySplit(attendanceStatus);
 
     if (split) {
       presentDays += split.present;
@@ -510,7 +512,7 @@ const buildAttendanceSummary = ({ attendanceRows, leaveTypeByName, daysInMonth }
       continue;
     }
 
-    const leaveTypeName = parseLeaveTypeFromStatus(row.attendanceStatus);
+    const leaveTypeName = parseLeaveTypeFromStatus(attendanceStatus);
     if (leaveTypeName) {
       const leaveType = leaveTypeByName.get(normalize(leaveTypeName));
       const isWithoutPay = Boolean(leaveType?.isWithoutPay || leaveType?.isLeaveWithoutPay);
@@ -724,7 +726,7 @@ export const generateMonthlySalary = async (req, res) => {
         staffId: { [db.Sequelize.Op.in]: staffIds },
         attendanceDate: { [db.Sequelize.Op.between]: [start, end] },
       },
-      attributes: ['staffId', 'attendanceDate', 'attendanceStatus'],
+      attributes: ['staffId', 'attendanceDate', 'forenoonStatus', 'afternoonStatus'],
       transaction,
     });
 
@@ -755,7 +757,10 @@ export const generateMonthlySalary = async (req, res) => {
     const absentEmployees = [];
     for (const emp of targetEmployees) {
       const rows = attendanceByStaff.get(String(emp.staffId)) || [];
-      const hasAbsent = rows.some((r) => normalize(r.attendanceStatus).includes('absent'));
+      const hasAbsent = rows.some((r) => {
+        const status = combineAttendanceHalfStatuses(r.forenoonStatus, r.afternoonStatus);
+        return normalize(status).includes('absent');
+      });
       if (hasAbsent) {
         absentEmployees.push({
           staffId: emp.staffId,
