@@ -2,12 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "react-toastify";
 import API from "../api";
 import { useAuth } from "../auth/AuthContext";
-import MasterTable from "../components/common/MasterTable";
 import Input from "../components/ui/Input";
 import Button from "../components/ui/Button";
 
 const normalizeRole = (role) => String(role || "").replace(/\s+/g, "").toLowerCase();
-const formatDateTime = (value) => (value ? new Date(value).toLocaleString() : "-");
+const formatTime = (value) => (value ? new Date(value).toLocaleTimeString() : "-");
 const getAttendanceStatusCategory = (status) => {
   const value = String(status || "").trim();
   const normalized = value.toLowerCase();
@@ -158,6 +157,9 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   const [holidays, setHolidays] = useState([]);
   const [statusDrafts, setStatusDrafts] = useState({});
   const [savingAttendanceId, setSavingAttendanceId] = useState(null);
+  const [gridRange, setGridRange] = useState({});
+  const [pageIndex, setPageIndex] = useState(0);
+  const [pageSize, setPageSize] = useState(5);
   const [loading, setLoading] = useState(false);
   const [openStatusFilter, setOpenStatusFilter] = useState(false);
   const [filters, setFilters] = useState({
@@ -263,6 +265,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
       });
 
       const res = await API.get("/attendances", { params });
+      setGridRange({ from: nextFilters.dateFrom, to: nextFilters.dateTo });
       setAttendances(res.data || []);
     } catch (err) {
       console.error("Error fetching attendance:", err);
@@ -309,6 +312,42 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
       return name.includes(query) || staffNumber.includes(query);
     });
   }, [attendances, filters.q]);
+
+  const { dates, staffRows } = useMemo(() => {
+    const byStaff = new Map();
+    const recordDates = new Set();
+
+    for (const row of filteredAttendances) {
+      const { staffId, attendanceDate } = row;
+      recordDates.add(attendanceDate);
+      if (!byStaff.has(staffId)) {
+        byStaff.set(staffId, { employee: row.employee, byDate: new Map() });
+      }
+      const { byDate } = byStaff.get(staffId);
+      if (!byDate.has(attendanceDate)) byDate.set(attendanceDate, row);
+    }
+
+    const dates = [...recordDates].sort();
+    const from = gridRange.from || dates[0];
+    const to = gridRange.to || dates[dates.length - 1];
+    if (from && to) {
+      const day = new Date(from + "T00:00:00Z");
+      const end = new Date(to + "T00:00:00Z");
+      dates.length = 0;
+      while (day <= end) {
+        dates.push(day.toISOString().slice(0, 10));
+        day.setUTCDate(day.getUTCDate() + 1);
+      }
+    }
+
+    return { dates, staffRows: [...byStaff.entries()] };
+  }, [filteredAttendances, gridRange]);
+
+  const lastPage = Math.max(0, Math.ceil(staffRows.length / pageSize) - 1);
+  const page = Math.min(pageIndex, lastPage);
+  const pageStart = page * pageSize;
+  const visibleStaff = staffRows.slice(pageStart, pageStart + pageSize);
+  const dailyColumns = ["FN", "AN", "Check-in", "Check-out", "Hrs", "Late", "Early Exit"];
 
   const statusSummary = useMemo(() => {
     return filteredAttendances.reduce((acc, row) => {
@@ -578,115 +617,166 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         </div>
       )}
 
-      <MasterTable
-        columns={[
-          "Date",
-          "Staff No",
-          "Staff Name",
-          "Forenoon",
-          "Afternoon",
-          "First Check-In",
-          "Last Check-Out",
-          "Working Hrs",
-          "Late",
-          "Early Exit",
-          ...(canEditStatus ? ["Action"] : []),
-        ]}
-        loading={loading}
-      >
-        {filteredAttendances.map((row) => {
-          const draft = statusDrafts[row.attendanceId] || {};
-          const forenoonStatus = draft.forenoonStatus ?? row.forenoonStatus ?? "";
-          const afternoonStatus = draft.afternoonStatus ?? row.afternoonStatus ?? "";
-          const fullName = [
-            row.employee?.firstName || "",
-            row.employee?.middleName || "",
-            row.employee?.lastName || "",
-          ]
-            .join(" ")
-            .trim();
+      <div className="min-w-0 rounded-2xl border border-gray-200 bg-white shadow-sm">
+        <div className="overflow-x-auto rounded-t-2xl" tabIndex={0} role="region" aria-label="Staff attendance grid">
+          <table className="w-max whitespace-nowrap text-left text-sm [--staff-no-width:7rem]">
+            <thead className="bg-gray-50 text-xs font-bold uppercase tracking-wider text-gray-500">
+              <tr>
+                <th scope="col" rowSpan={2} className="sticky left-0 z-20 w-[var(--staff-no-width)] bg-gray-50 px-4 py-3">Staff No</th>
+                <th scope="col" rowSpan={2} className="sticky left-[var(--staff-no-width)] z-20 border-r border-gray-200 bg-gray-50 px-4 py-3">Staff Name</th>
+                {dates.map((date) => (
+                  <th key={date} scope="colgroup" colSpan={dailyColumns.length} className="border-l border-gray-200 px-4 py-2 text-center">
+                    {date.split("-").reverse().join("-")}
+                  </th>
+                ))}
+              </tr>
+              <tr>
+                {dates.map((date) => dailyColumns.map((column, index) => (
+                  <th key={date + column} scope="col" className={`border-t border-gray-200 px-4 py-2 ${index === 0 ? "border-l" : ""}`}>
+                    {column}
+                  </th>
+                )))}
+              </tr>
+            </thead>
+            <tbody>
+              {loading || !visibleStaff.length ? (
+                <tr>
+                  <td colSpan={2 + dates.length * dailyColumns.length} className="h-32 px-4 text-gray-500">
+                    {loading ? "Loading..." : "No records found"}
+                  </td>
+                </tr>
+              ) : visibleStaff.map(([staffId, { employee, byDate }]) => {
+                const fullName = [employee?.firstName || "", employee?.middleName || "", employee?.lastName || ""]
+                  .join(" ")
+                  .trim();
 
-          return (
-            <tr key={row.attendanceId} className="border-t hover:bg-gray-50">
-              <td className="py-3 px-4">{row.attendanceDate || "-"}</td>
-              <td className="py-3 px-4">{row.employee?.staffNumber || "-"}</td>
-              <td className="py-3 px-4">{fullName || "-"}</td>
-              <td className="py-3 px-4">
-                {canEditStatus ? (
-                  <select
-                    value={forenoonStatus}
-                    onChange={(e) =>
-                      setStatusDrafts((prev) => ({
-                        ...prev,
-                        [row.attendanceId]: {
-                          ...prev[row.attendanceId],
-                          forenoonStatus: e.target.value,
-                        },
-                      }))
-                    }
-                    className="w-full min-w-24 border border-gray-300 rounded px-2 py-1 text-sm"
-                    aria-label={`Forenoon status for ${fullName}`}
-                  >
-                    {getStatusOptionsForDate(row.staffId, row.attendanceDate, forenoonStatus).map((opt) => (
-                      <option key={`fn-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  formatHalfStatusLabel(row.forenoonStatus) || "-"
-                )}
-              </td>
-              <td className="py-3 px-4">
-                {canEditStatus ? (
-                  <select
-                    value={afternoonStatus}
-                    onChange={(e) =>
-                      setStatusDrafts((prev) => ({
-                        ...prev,
-                        [row.attendanceId]: {
-                          ...prev[row.attendanceId],
-                          afternoonStatus: e.target.value,
-                        },
-                      }))
-                    }
-                    className="w-full min-w-24 border border-gray-300 rounded px-2 py-1 text-sm"
-                    aria-label={`Afternoon status for ${fullName}`}
-                  >
-                    {getStatusOptionsForDate(row.staffId, row.attendanceDate, afternoonStatus).map((opt) => (
-                      <option key={`an-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  formatHalfStatusLabel(row.afternoonStatus) || "-"
-                )}
-              </td>
-              <td className="py-3 px-4">{formatDateTime(row.firstCheckIn)}</td>
-              <td className="py-3 px-4">{formatDateTime(row.lastCheckOut)}</td>
-              <td className="py-3 px-4">{row.workingHours ?? "-"}</td>
-              <td className="py-3 px-4">{row.isLate ? "Yes" : "No"}</td>
-              <td className="py-3 px-4">{row.isEarlyExit ? "Yes" : "No"}</td>
-              {canEditStatus && (
-                <td className="py-3 px-4">
-                  <Button
-                    type="button"
-                    onClick={() => saveAttendanceStatus(row)}
-                    disabled={
-                      savingAttendanceId === row.attendanceId ||
-                      (forenoonStatus === String(row.forenoonStatus || "").trim() &&
-                        afternoonStatus === String(row.afternoonStatus || "").trim())
-                    }
-                  >
-                    {savingAttendanceId === row.attendanceId ? "Saving..." : "Save"}
-                  </Button>
-                </td>
-              )}
-            </tr>
-          );
-        })}
-      </MasterTable>
+                return (
+                  <tr key={staffId} className="group border-t border-gray-100 hover:bg-gray-50">
+                    <td className="sticky left-0 z-10 w-[var(--staff-no-width)] max-w-[var(--staff-no-width)] whitespace-normal bg-white px-4 py-3 [overflow-wrap:anywhere] group-hover:bg-gray-50">{employee?.staffNumber || "-"}</td>
+                    <th scope="row" className="sticky left-[var(--staff-no-width)] z-10 w-40 max-w-40 whitespace-normal border-r border-gray-200 bg-white px-4 py-3 font-normal [overflow-wrap:anywhere] group-hover:bg-gray-50">{fullName || "-"}</th>
+                    {dates.map((date) => {
+                      const row = byDate.get(date);
+                      if (!row) {
+                        return dailyColumns.map((column, index) => (
+                          <td key={date + column} className={`px-4 py-3 text-gray-400 ${index === dailyColumns.length - 1 ? "border-r border-gray-200" : ""}`}>-</td>
+                        ));
+                      }
+
+                      const draft = statusDrafts[row.attendanceId] || {};
+                      const forenoonStatus = draft.forenoonStatus ?? row.forenoonStatus ?? "";
+                      const afternoonStatus = draft.afternoonStatus ?? row.afternoonStatus ?? "";
+
+                      return (
+                        <React.Fragment key={date}>
+                          <td className="py-3 px-4">
+                            {canEditStatus ? (
+                              <select
+                                value={forenoonStatus}
+                                onChange={(e) =>
+                                  setStatusDrafts((prev) => ({
+                                    ...prev,
+                                    [row.attendanceId]: {
+                                      ...prev[row.attendanceId],
+                                      forenoonStatus: e.target.value,
+                                    },
+                                  }))
+                                }
+                                className="w-28 border border-gray-300 rounded px-2 py-1 text-sm"
+                                aria-label={`Forenoon status for ${fullName} on ${date}`}
+                              >
+                                {getStatusOptionsForDate(row.staffId, row.attendanceDate, forenoonStatus).map((opt) => (
+                                  <option key={`fn-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              formatHalfStatusLabel(row.forenoonStatus) || "-"
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            {canEditStatus ? (
+                              <select
+                                value={afternoonStatus}
+                                onChange={(e) =>
+                                  setStatusDrafts((prev) => ({
+                                    ...prev,
+                                    [row.attendanceId]: {
+                                      ...prev[row.attendanceId],
+                                      afternoonStatus: e.target.value,
+                                    },
+                                  }))
+                                }
+                                className="w-28 border border-gray-300 rounded px-2 py-1 text-sm"
+                                aria-label={`Afternoon status for ${fullName} on ${date}`}
+                              >
+                                {getStatusOptionsForDate(row.staffId, row.attendanceDate, afternoonStatus).map((opt) => (
+                                  <option key={`an-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              formatHalfStatusLabel(row.afternoonStatus) || "-"
+                            )}
+                          </td>
+                          <td className="py-3 px-4">{formatTime(row.firstCheckIn)}</td>
+                          <td className="py-3 px-4">{formatTime(row.lastCheckOut)}</td>
+                          <td className="py-3 px-4">{row.workingHours ?? "-"}</td>
+                          <td className="py-3 px-4">{row.isLate ? "Yes" : "No"}</td>
+                          <td className="border-r border-gray-200 px-4 py-3 text-center">
+                            <div>{row.isEarlyExit ? "Yes" : "No"}</div>
+                            {canEditStatus && (
+                              <Button
+                                type="button"
+                                aria-label={`Save attendance for ${fullName} on ${date}`}
+                                onClick={() => saveAttendanceStatus(row)}
+                                disabled={
+                                  savingAttendanceId === row.attendanceId ||
+                                  (forenoonStatus === String(row.forenoonStatus || "").trim() &&
+                                    afternoonStatus === String(row.afternoonStatus || "").trim())
+                                }
+                              >
+                                {savingAttendanceId === row.attendanceId ? "Saving..." : "Save"}
+                              </Button>
+                            )}
+                          </td>
+                        </React.Fragment>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {!loading && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-b-2xl border-t border-gray-100 bg-gray-50 px-4 py-3">
+            <label className="flex items-center gap-2 text-xs text-gray-500">
+              Rows per page
+              <select
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
+                  setPageIndex(0);
+                }}
+                className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-gray-700"
+              >
+                {[5, 10, 20, 50].map((size) => <option key={size} value={size}>{size}</option>)}
+              </select>
+            </label>
+            <div className="flex items-center gap-3 text-xs text-gray-500">
+              <span>{staffRows.length ? pageStart + 1 : 0}?{pageStart + visibleStaff.length} of {staffRows.length} staff</span>
+              <Button variant="secondary" type="button" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>
+                Previous
+              </Button>
+              <Button variant="secondary" type="button" disabled={page === lastPage} onClick={() => setPageIndex(page + 1)}>
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
