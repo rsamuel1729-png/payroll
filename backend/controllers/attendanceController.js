@@ -1,6 +1,7 @@
 import { Op } from "sequelize";
 import db from '../models/index.js';
 import { getPermissionHoursForShortfall } from '../utils/permissionRules.js';
+import { queuePermission } from '../services/notificationOutboxService.js';
 import { combineAttendanceHalfStatuses, splitAttendanceStatus } from '../utils/attendanceStatusSplit.js';
 
 const {
@@ -1183,6 +1184,7 @@ export const processPunchesToAttendance = async (req, res) => {
             const existingPermission = await Permission.findOne({
               where: { staffId: emp.staffId, permissionDate: dateOnly },
             });
+            const previousHours = Number(existingPermission?.permissionHours || 0);
             if (existingPermission) {
               await existingPermission.update({
                 attendanceId: existing.attendanceId,
@@ -1204,6 +1206,11 @@ export const processPunchesToAttendance = async (req, res) => {
                 createdBy: req.body?.createdBy || null,
                 updatedBy: req.body?.updatedBy || null,
               });
+            }
+            if (permissionUsedHours > previousHours) {
+              await queuePermission({
+                attendance: existing, shift: shiftType, hours: permissionUsedHours, remaining: newRemaining,
+              }).catch((error) => console.error('[notifications] Permission queue failed:', error.message));
             }
           } else if (prevPermUsed > 0) {
             await Permission.destroy({
@@ -1233,6 +1240,9 @@ export const processPunchesToAttendance = async (req, res) => {
               createdBy: req.body?.createdBy || null,
               updatedBy: req.body?.updatedBy || null,
             });
+            await queuePermission({
+              attendance: createdAttendance, shift: shiftType, hours: permissionUsedHours, remaining: newRemaining,
+            }).catch((error) => console.error('[notifications] Permission queue failed:', error.message));
           }
           created += 1;
         }

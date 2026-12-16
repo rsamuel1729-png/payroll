@@ -208,7 +208,7 @@ export const deleteBiometricPunch = async (req, res) => {
   }
 };
 
-export const executeFetchPunches = async (companyId = null) => {
+export const executeFetchPunches = async (companyId = null, { requireSuccessfulSync = false } = {}) => {
   const deviceQuery = { where: { status: "Active", isAutoSyncEnabled: true } };
   if (companyId) {
     deviceQuery.where.companyId = companyId;
@@ -266,6 +266,7 @@ export const executeFetchPunches = async (companyId = null) => {
       await zk.disconnect();
     } catch (err) {
       console.error(`Error connecting to device ${device.deviceIp}:`, err.message);
+      if (requireSuccessfulSync) throw err;
       continue; // Skip failed device
     }
   }

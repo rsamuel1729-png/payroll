@@ -1,0 +1,16 @@
+CREATE TABLE IF NOT EXISTS notification_events (
+  eventKey VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+  createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS notification_outbox (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  recipient VARCHAR(254) NOT NULL,
+  subject VARCHAR(255) NOT NULL,
+  body TEXT NOT NULL,
+  status ENUM('pending', 'sent') NOT NULL DEFAULT 'pending',
+  attempts INT UNSIGNED NOT NULL DEFAULT 0,
+  nextAttemptAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  claimToken CHAR(36) NULL,
+  INDEX idx_notification_due (status, nextAttemptAt, id)
+) ENGINE=InnoDB;

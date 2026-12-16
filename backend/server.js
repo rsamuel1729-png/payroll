@@ -16,6 +16,9 @@ import { startDailyReportScheduler } from './scripts/dailyReportService.js';
 import { startCelebrationMailScheduler } from './scripts/celebrationMailService.js';
 
 import { startBiometricPunchScheduler } from './scripts/biometricPunchService.js';
+import { initializeNotifications } from './services/notificationOutboxService.js';
+import { startNotificationWorker } from './scripts/notificationWorker.js';
+import { startAbsenceNotificationJob } from './scripts/absenceNotificationJob.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -68,12 +71,17 @@ db.sequelize.authenticate()
     }
 
     await seedInitialUser(db);
+    const notificationsReady = await initializeNotifications();
 
     app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
       console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
       startBiometricPunchScheduler();
       startAttendanceScheduler();
+      if (notificationsReady) {
+        startNotificationWorker();
+        startAbsenceNotificationJob();
+      }
       // startDailyReportScheduler();
       // startCelebrationMailScheduler();
     });

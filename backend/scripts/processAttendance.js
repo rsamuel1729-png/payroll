@@ -6,6 +6,7 @@ import {
   getPermissionTierForShortfall,
 } from "../utils/permissionRules.js";
 import { splitAttendanceStatus } from "../utils/attendanceStatusSplit.js";
+import { queuePermission } from "../services/notificationOutboxService.js";
 
 const {
   Attendance,
@@ -1157,6 +1158,7 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
           transaction,
         });
 
+        const previousHours = Number(existingPermission?.permissionHours || 0);
         if (existingPermission) {
           await existingPermission.update(
             {
@@ -1181,6 +1183,14 @@ export const processAttendanceForDate = async (targetDate = new Date()) => {
             },
             { transaction }
           );
+        }
+        if (permissionUsedHours > previousHours) {
+          await queuePermission({
+            attendance: attendanceRow,
+            shift: shiftType,
+            hours: permissionUsedHours,
+            remaining: updatedRemainingPermission,
+          }, transaction);
         }
       } else if (previousPermissionUsed > 0) {
         await Permission.destroy({

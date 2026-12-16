@@ -1,4 +1,5 @@
 import db from '../models/index.js';
+import { queueLeaveDecision } from '../services/notificationOutboxService.js';
 import { combineAttendanceHalfStatuses, splitAttendanceStatus } from '../utils/attendanceStatusSplit.js';
 const { Op } = db.Sequelize;
 
@@ -499,7 +500,7 @@ export const updateLeaveRequest = async (req, res) => {
         else if (newStatus === 'Withdrawn') action = 'Withdrawn';
       }
 
-      await LeaveRequestHistory.create(
+      const history = await LeaveRequestHistory.create(
         {
           leaveRequestId: leaveRequest.leaveRequestId,
           action,
@@ -516,6 +517,9 @@ export const updateLeaveRequest = async (req, res) => {
         },
         { transaction }
       );
+      if (statusChanged && ['Approved', 'Rejected'].includes(newStatus)) {
+        await queueLeaveDecision(leaveRequest, history.leaveRequestHistoryId, transaction);
+      }
     }
 
     await transaction.commit();
