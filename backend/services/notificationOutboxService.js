@@ -5,10 +5,10 @@ let enabled = false;
 export async function initializeNotifications() {
   try {
     await db.sequelize.query('SELECT eventKey FROM notification_events LIMIT 0');
-    await db.sequelize.query('SELECT id FROM notification_outbox LIMIT 0');
+    await db.sequelize.query('SELECT id, createdAt FROM notification_outbox LIMIT 0');
     enabled = true;
   } catch (error) {
-    console.warn('[notifications] Outbox unavailable. Apply migrateNotificationOutbox.sql and restart.', error.message);
+    console.warn('[notifications] Outbox unavailable. Apply the notification outbox migrations and restart.', error.message);
   }
   return enabled;
 }

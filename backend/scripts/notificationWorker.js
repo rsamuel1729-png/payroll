@@ -22,9 +22,16 @@ function formatNotification(body) {
 }
 
 export async function sendQueuedNotifications() {
+  await db.sequelize.query(
+    "DELETE FROM notification_outbox WHERE status = 'pending' " +
+    'AND createdAt <= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 30 DAY) ' +
+    'AND (claimToken IS NULL OR nextAttemptAt <= CURRENT_TIMESTAMP)',
+  );
+
   const jobs = await db.sequelize.query(
     "SELECT id, recipient, subject, body, attempts FROM notification_outbox " +
-    "WHERE status = 'pending' AND nextAttemptAt <= CURRENT_TIMESTAMP ORDER BY id LIMIT 25",
+    "WHERE status = 'pending' AND nextAttemptAt <= CURRENT_TIMESTAMP " +
+    'AND createdAt > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 30 DAY) ORDER BY id LIMIT 25',
     { type: QueryTypes.SELECT },
   );
 
@@ -34,7 +41,8 @@ export async function sendQueuedNotifications() {
     const [, claimed] = await db.sequelize.query(
       "UPDATE notification_outbox SET claimToken = :claimToken, " +
       "nextAttemptAt = DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 30 MINUTE) " +
-      "WHERE id = :id AND status = 'pending' AND nextAttemptAt <= CURRENT_TIMESTAMP",
+      "WHERE id = :id AND status = 'pending' AND nextAttemptAt <= CURRENT_TIMESTAMP " +
+      'AND createdAt > DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 30 DAY)',
       { replacements, type: QueryTypes.UPDATE },
     );
     if (!claimed) continue;
