@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Pencil } from "lucide-react";
 import { toast } from "react-toastify";
 import API from "../api";
 import { useAuth } from "../auth/AuthContext";
@@ -157,6 +158,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   const [leaveAllocations, setLeaveAllocations] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [statusDrafts, setStatusDrafts] = useState({});
+  const [isEditingAttendance, setIsEditingAttendance] = useState(false);
+  const canEditGrid = canEditStatus && isEditingAttendance;
   const [savingAttendanceId, setSavingAttendanceId] = useState(null);
   const [gridRange, setGridRange] = useState({});
   const [pageIndex, setPageIndex] = useState(0);
@@ -615,12 +618,25 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
               Check-in / Check-out
             </label>
           </fieldset>
-          <div className="flex items-center gap-3">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
             <span className="text-xs text-slate-600">Total Records: <strong>{filteredAttendances.length}</strong></span>
             <Button variant="secondary" onClick={resetFilters}>
               Reset
             </Button>
             <Button onClick={() => fetchAttendance(filters)}>Apply Filters</Button>
+            {canEditStatus && displayMode === "status" && (
+              <button
+                type="button"
+                aria-label="Edit attendance"
+                aria-pressed={isEditingAttendance}
+                title={isEditingAttendance ? "Done editing" : "Edit attendance"}
+                className="inline-flex items-center justify-center rounded-lg bg-gray-500 px-4 py-2.5 text-white hover:bg-gray-600 focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 aria-pressed:bg-blue-600 disabled:cursor-not-allowed disabled:opacity-60"
+                disabled={loading || !filteredAttendances.length || savingAttendanceId !== null}
+                onClick={() => setIsEditingAttendance((editing) => !editing)}
+              >
+                <Pencil size={24} aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -695,12 +711,12 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
                         );
                       }
 
-                      const draft = statusDrafts[row.attendanceId] || {};
+                      const draft = (canEditGrid && statusDrafts[row.attendanceId]) || {};
                       const forenoonStatus = draft.forenoonStatus ?? row.forenoonStatus ?? "";
                       const afternoonStatus = draft.afternoonStatus ?? row.afternoonStatus ?? "";
                       const unchanged = forenoonStatus === String(row.forenoonStatus || "").trim() &&
                         afternoonStatus === String(row.afternoonStatus || "").trim();
-                      const renderStatus = (half, value) => canEditStatus ? (
+                      const renderStatus = (half, value) => canEditGrid ? (
                         <select
                           value={value}
                           onChange={(e) => setStatusDrafts((prev) => ({
@@ -721,7 +737,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
                           <td className="border-l border-gray-100 px-2 py-2">{renderStatus("forenoonStatus", forenoonStatus)}</td>
                           <td className="border-r border-gray-200 px-2 py-2">
                             {renderStatus("afternoonStatus", afternoonStatus)}
-                            {canEditStatus && !unchanged && (
+                            {canEditGrid && !unchanged && (
                               <button
                                 type="button"
                                 onClick={() => saveAttendanceStatus(row)}
