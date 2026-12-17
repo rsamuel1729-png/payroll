@@ -359,7 +359,7 @@ export default function EmployeeDashboard() {
 
       {/* Header */}
       <div className="sticky top-0 z-40 bg-white/90 backdrop-blur-xl border-b border-gray-200 shadow-sm">
-        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+        <div className="w-full px-6 py-4 flex items-center justify-between">
 
           <button
             onClick={openCalendarModal}
@@ -401,7 +401,7 @@ export default function EmployeeDashboard() {
       </div>
 
       {/* Main */}
-      <div className="max-w-7xl mx-auto px-6 py-8 space-y-8">
+      <div className="w-full px-6 py-8 space-y-8">
 
         {/* Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

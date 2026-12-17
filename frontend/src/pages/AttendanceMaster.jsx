@@ -153,6 +153,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   const [attendances, setAttendances] = useState([]);
   const [companies, setCompanies] = useState([]);
   const [departments, setDepartments] = useState([]);
+  const [designations, setDesignations] = useState([]);
   const [leaveAllocations, setLeaveAllocations] = useState([]);
   const [holidays, setHolidays] = useState([]);
   const [statusDrafts, setStatusDrafts] = useState({});
@@ -162,10 +163,12 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   const [pageSize, setPageSize] = useState(5);
   const [loading, setLoading] = useState(false);
   const [openStatusFilter, setOpenStatusFilter] = useState(false);
+  const [displayMode, setDisplayMode] = useState("status");
   const [filters, setFilters] = useState({
     companyId: selectedCompanyId || "",
     status: [],
     departmentId: "",
+    designationId: "",
     dateFrom: "",
     dateTo: "",
     q: "",
@@ -217,8 +220,9 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
     const loadStatusDependencies = async () => {
       try {
-        const [departmentRes, allocationRes, holidayRes] = await Promise.all([
+        const [departmentRes, designationRes, allocationRes, holidayRes] = await Promise.all([
           API.get("/departments", { params: { companyId: effectiveCompanyId } }),
+          API.get("/designations", { params: { companyId: effectiveCompanyId } }),
           API.get("/leaveAllocations", { params: { companyId: effectiveCompanyId, status: "Active" } }),
           API.get("/holidays", { params: { companyId: effectiveCompanyId } }),
         ]);
@@ -234,6 +238,9 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         );
 
         setDepartments(activeDepartments);
+        setDesignations((designationRes.data || []).filter(
+          (designation) => String(designation.status || "Active").toLowerCase() === "active"
+        ));
         setLeaveAllocations(activeAllocations);
         setHolidays(activeHolidays);
       } catch (err) {
@@ -260,6 +267,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         companyId: effectiveCompanyId,
         status: nextFilters.status,
         departmentId: nextFilters.departmentId || undefined,
+        designationId: nextFilters.designationId || undefined,
         dateFrom: nextFilters.dateFrom || undefined,
         dateTo: nextFilters.dateTo || undefined,
       });
@@ -291,6 +299,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
       companyId: prev.companyId || selectedCompanyId || "",
       status: [],
       departmentId: "",
+      designationId: "",
       dateFrom: "",
       dateTo: "",
       q: "",
@@ -347,7 +356,9 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   const page = Math.min(pageIndex, lastPage);
   const pageStart = page * pageSize;
   const visibleStaff = staffRows.slice(pageStart, pageStart + pageSize);
-  const dailyColumns = ["FN", "AN", "Check-in", "Check-out", "Hrs", "Late", "Early Exit"];
+  const dailyColumns = displayMode === "status"
+    ? ["Forenoon", "Afternoon"]
+    : ["Check-in", "Check-out"];
 
   const statusSummary = useMemo(() => {
     return filteredAttendances.reduce((acc, row) => {
@@ -480,13 +491,12 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
   };
 
   return (
-    <div className="h-full flex flex-col px-6 gap-4">
-      <div className="bg-white border border-gray-200 rounded-lg p-4">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
-          {isSuperAdmin && (
-            <div className="lg:col-span-2">
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Company</label>
-              <div className="flex flex-wrap gap-3">
+    <div className="h-full w-full min-w-0 flex flex-col px-3 gap-3">
+      <div className="w-full min-w-0 bg-white border border-gray-200 rounded-lg p-4">
+        {isSuperAdmin && (
+          <div className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+            <span className="text-sm font-semibold text-slate-700">Company</span>
+            <div className="flex flex-wrap gap-3">
                 {companies.map((company) => (
                   <label key={company.companyId} className="inline-flex items-center gap-2 text-sm text-slate-700">
                     <input
@@ -506,66 +516,27 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
                     <span>{company.companyName}</span>
                   </label>
                 ))}
-              </div>
             </div>
-          )}
-
-          <div className={isSuperAdmin ? "lg:col-span-3" : "lg:col-span-5"}>
-            <FilterDropdown
-              label="Status"
-              isOpen={openStatusFilter}
-              onToggleOpen={() => setOpenStatusFilter((prev) => !prev)}
-              options={statusOptions}
-              selectedValues={filters.status}
-              onToggleValue={(value) =>
-                setFilters((prev) => ({
-                  ...prev,
-                  status: toggleValue(prev.status, value),
-                }))
-              }
-              getOptionKey={(option) => option}
-              getOptionLabel={(option) => option}
-              placeholder="Select Status"
-              maxHeightClass="max-h-56"
-              renderTop={
-                statusOptions.length > 0 ? (
-                  <label className="flex items-center gap-2 text-sm text-slate-700 pb-2 border-b border-slate-100 mb-2">
-                    <input
-                      type="checkbox"
-                      className="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-2 focus:ring-indigo-500"
-                      checked={filters.status.length === statusOptions.length}
-                      onChange={() =>
-                        setFilters((prev) => ({
-                          ...prev,
-                          status:
-                            prev.status.length === statusOptions.length
-                              ? []
-                              : [...statusOptions],
-                        }))
-                      }
-                    />
-                    <span>Select All Statuses</span>
-                  </label>
-                ) : null
-              }
-            />
           </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3 items-end">
           <Input
-            label="Date From"
+            label="From Date"
             type="date"
             value={filters.dateFrom}
             onChange={(e) => setFilters((p) => ({ ...p, dateFrom: e.target.value }))}
           />
 
           <Input
-            label="Date To"
+            label="To Date"
             type="date"
             value={filters.dateTo}
             onChange={(e) => setFilters((p) => ({ ...p, dateTo: e.target.value }))}
           />
 
           <div>
-            <label className="block font-medium text-gray-700 mb-2">Department</label>
+            <label className="block text-sm font-semibold text-slate-700 mb-2">Department</label>
             <select
               value={filters.departmentId}
               onChange={(e) => setFilters((p) => ({ ...p, departmentId: e.target.value }))}
@@ -580,19 +551,72 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
             </select>
           </div>
 
+          <div>
+            <label className="block text-sm font-semibold text-slate-700 mb-2">Designation</label>
+            <select
+              value={filters.designationId}
+              onChange={(e) => setFilters((p) => ({ ...p, designationId: e.target.value }))}
+              className="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+            >
+              <option value="">All Designations</option>
+              {designations.map((designation) => (
+                <option key={designation.designationId} value={designation.designationId}>
+                  {designation.designationName}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <Input
             label="Staff Search"
             value={filters.q}
             onChange={(e) => setFilters((p) => ({ ...p, q: e.target.value }))}
             placeholder="Staff no / name"
           />
+
+          <FilterDropdown
+            label="Status"
+            isOpen={openStatusFilter}
+            onToggleOpen={() => setOpenStatusFilter((prev) => !prev)}
+            options={statusOptions}
+            selectedValues={filters.status}
+            onToggleValue={(value) => setFilters((prev) => ({ ...prev, status: toggleValue(prev.status, value) }))}
+            getOptionKey={(option) => option}
+            getOptionLabel={(option) => option}
+            placeholder="Select Status"
+            maxHeightClass="max-h-56"
+            renderTop={(
+              <label className="flex items-center gap-2 text-sm text-slate-700 pb-2 border-b border-slate-100 mb-2">
+                <input
+                  type="checkbox"
+                  className="w-4 h-4 rounded border-slate-300 text-indigo-600"
+                  checked={filters.status.length === statusOptions.length}
+                  onChange={() => setFilters((prev) => ({
+                    ...prev,
+                    status: prev.status.length === statusOptions.length ? [] : [...statusOptions],
+                  }))}
+                />
+                <span>Select All Statuses</span>
+              </label>
+            )}
+          />
         </div>
 
-        <div className="flex justify-between items-center mt-4 gap-3">
-          <div className="text-xs text-slate-600">
-            Total Records: <span className="font-semibold">{filteredAttendances.length}</span>
-          </div>
-          <div className="flex gap-3">
+        <div className="mt-4 border-t border-slate-100 pt-3 flex flex-wrap items-center justify-between gap-3">
+          <fieldset className="flex flex-wrap items-center gap-4">
+            <legend className="sr-only">Attendance details to display</legend>
+            <span className="text-sm font-semibold text-slate-700">Display</span>
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+              <input type="radio" name="attendance-display-mode" checked={displayMode === "status"} onChange={() => setDisplayMode("status")} />
+              Forenoon / Afternoon Status
+            </label>
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700">
+              <input type="radio" name="attendance-display-mode" checked={displayMode === "punches"} onChange={() => setDisplayMode("punches")} />
+              Check-in / Check-out
+            </label>
+          </fieldset>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-600">Total Records: <strong>{filteredAttendances.length}</strong></span>
             <Button variant="secondary" onClick={resetFilters}>
               Reset
             </Button>
@@ -600,7 +624,7 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
           </div>
         </div>
 
-        {Object.keys(statusSummary).length > 0 && (
+        {displayMode === "status" && Object.keys(statusSummary).length > 0 && (
           <div className="mt-3 text-xs text-slate-600">
             {Object.entries(statusSummary)
               .map(([status, count]) => `${status}: ${count}`)
@@ -617,13 +641,13 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
         </div>
       )}
 
-      <div className="min-w-0 rounded-2xl border border-gray-200 bg-white shadow-sm">
-        <div className="overflow-x-auto rounded-t-2xl" tabIndex={0} role="region" aria-label="Staff attendance grid">
-          <table className="w-max whitespace-nowrap text-left text-sm [--staff-no-width:7rem]">
+      <div className="w-full max-w-full min-w-0 rounded-2xl border border-gray-200 bg-white shadow-sm">
+        <div className="relative w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain rounded-t-2xl" tabIndex={0} role="region" aria-label="Staff attendance grid">
+          <table className="w-max min-w-full whitespace-nowrap text-left text-sm [--staff-no-width:7rem] [--staff-name-width:10rem]">
             <thead className="bg-gray-50 text-xs font-bold uppercase tracking-wider text-gray-500">
               <tr>
-                <th scope="col" rowSpan={2} className="sticky left-0 z-20 w-[var(--staff-no-width)] bg-gray-50 px-4 py-3">Staff No</th>
-                <th scope="col" rowSpan={2} className="sticky left-[var(--staff-no-width)] z-20 border-r border-gray-200 bg-gray-50 px-4 py-3">Staff Name</th>
+                <th scope="col" rowSpan={2} className="sticky left-0 z-30 w-[var(--staff-no-width)] min-w-[var(--staff-no-width)] max-w-[var(--staff-no-width)] bg-gray-50 px-4 py-3">Staff No</th>
+                <th scope="col" rowSpan={2} className="sticky left-[var(--staff-no-width)] z-30 w-[var(--staff-name-width)] min-w-[var(--staff-name-width)] max-w-[var(--staff-name-width)] border-r border-gray-200 bg-gray-50 px-4 py-3">Staff Name</th>
                 {dates.map((date) => (
                   <th key={date} scope="colgroup" colSpan={dailyColumns.length} className="border-l border-gray-200 px-4 py-2 text-center">
                     {date.split("-").reverse().join("-")}
@@ -652,8 +676,8 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
 
                 return (
                   <tr key={staffId} className="group border-t border-gray-100 hover:bg-gray-50">
-                    <td className="sticky left-0 z-10 w-[var(--staff-no-width)] max-w-[var(--staff-no-width)] whitespace-normal bg-white px-4 py-3 [overflow-wrap:anywhere] group-hover:bg-gray-50">{employee?.staffNumber || "-"}</td>
-                    <th scope="row" className="sticky left-[var(--staff-no-width)] z-10 w-40 max-w-40 whitespace-normal border-r border-gray-200 bg-white px-4 py-3 font-normal [overflow-wrap:anywhere] group-hover:bg-gray-50">{fullName || "-"}</th>
+                    <td className="sticky left-0 z-20 w-[var(--staff-no-width)] min-w-[var(--staff-no-width)] max-w-[var(--staff-no-width)] whitespace-normal bg-white px-4 py-3 [overflow-wrap:anywhere] group-hover:bg-gray-50">{employee?.staffNumber || "-"}</td>
+                    <th scope="row" className="sticky left-[var(--staff-no-width)] z-20 w-[var(--staff-name-width)] min-w-[var(--staff-name-width)] max-w-[var(--staff-name-width)] whitespace-normal border-r border-gray-200 bg-white px-4 py-3 font-normal [overflow-wrap:anywhere] group-hover:bg-gray-50">{fullName || "-"}</th>
                     {dates.map((date) => {
                       const row = byDate.get(date);
                       if (!row) {
@@ -662,83 +686,49 @@ export default function AttendanceMaster({ userRole, selectedCompanyId }) {
                         ));
                       }
 
+                      if (displayMode === "punches") {
+                        return (
+                          <React.Fragment key={date}>
+                            <td className="border-l border-gray-100 px-3 py-2">{formatTime(row.firstCheckIn)}</td>
+                            <td className="border-r border-gray-200 px-3 py-2">{formatTime(row.lastCheckOut)}</td>
+                          </React.Fragment>
+                        );
+                      }
+
                       const draft = statusDrafts[row.attendanceId] || {};
                       const forenoonStatus = draft.forenoonStatus ?? row.forenoonStatus ?? "";
                       const afternoonStatus = draft.afternoonStatus ?? row.afternoonStatus ?? "";
+                      const unchanged = forenoonStatus === String(row.forenoonStatus || "").trim() &&
+                        afternoonStatus === String(row.afternoonStatus || "").trim();
+                      const renderStatus = (half, value) => canEditStatus ? (
+                        <select
+                          value={value}
+                          onChange={(e) => setStatusDrafts((prev) => ({
+                            ...prev,
+                            [row.attendanceId]: { ...prev[row.attendanceId], [half]: e.target.value },
+                          }))}
+                          className="w-24 border border-gray-300 rounded px-2 py-1 text-sm"
+                          aria-label={`${half === "forenoonStatus" ? "Forenoon" : "Afternoon"} status for ${fullName} on ${date}`}
+                        >
+                          {getStatusOptionsForDate(row.staffId, row.attendanceDate, value).map((opt) => (
+                            <option key={`${half}-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>{opt.label}</option>
+                          ))}
+                        </select>
+                      ) : formatHalfStatusLabel(value) || "-";
 
                       return (
                         <React.Fragment key={date}>
-                          <td className="py-3 px-4">
-                            {canEditStatus ? (
-                              <select
-                                value={forenoonStatus}
-                                onChange={(e) =>
-                                  setStatusDrafts((prev) => ({
-                                    ...prev,
-                                    [row.attendanceId]: {
-                                      ...prev[row.attendanceId],
-                                      forenoonStatus: e.target.value,
-                                    },
-                                  }))
-                                }
-                                className="w-28 border border-gray-300 rounded px-2 py-1 text-sm"
-                                aria-label={`Forenoon status for ${fullName} on ${date}`}
-                              >
-                                {getStatusOptionsForDate(row.staffId, row.attendanceDate, forenoonStatus).map((opt) => (
-                                  <option key={`fn-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              formatHalfStatusLabel(row.forenoonStatus) || "-"
-                            )}
-                          </td>
-                          <td className="py-3 px-4">
-                            {canEditStatus ? (
-                              <select
-                                value={afternoonStatus}
-                                onChange={(e) =>
-                                  setStatusDrafts((prev) => ({
-                                    ...prev,
-                                    [row.attendanceId]: {
-                                      ...prev[row.attendanceId],
-                                      afternoonStatus: e.target.value,
-                                    },
-                                  }))
-                                }
-                                className="w-28 border border-gray-300 rounded px-2 py-1 text-sm"
-                                aria-label={`Afternoon status for ${fullName} on ${date}`}
-                              >
-                                {getStatusOptionsForDate(row.staffId, row.attendanceDate, afternoonStatus).map((opt) => (
-                                  <option key={`an-${row.attendanceId}-${opt.value}`} value={opt.value} disabled={Boolean(opt.disabled)}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              formatHalfStatusLabel(row.afternoonStatus) || "-"
-                            )}
-                          </td>
-                          <td className="py-3 px-4">{formatTime(row.firstCheckIn)}</td>
-                          <td className="py-3 px-4">{formatTime(row.lastCheckOut)}</td>
-                          <td className="py-3 px-4">{row.workingHours ?? "-"}</td>
-                          <td className="py-3 px-4">{row.isLate ? "Yes" : "No"}</td>
-                          <td className="border-r border-gray-200 px-4 py-3 text-center">
-                            <div>{row.isEarlyExit ? "Yes" : "No"}</div>
-                            {canEditStatus && (
-                              <Button
+                          <td className="border-l border-gray-100 px-2 py-2">{renderStatus("forenoonStatus", forenoonStatus)}</td>
+                          <td className="border-r border-gray-200 px-2 py-2">
+                            {renderStatus("afternoonStatus", afternoonStatus)}
+                            {canEditStatus && !unchanged && (
+                              <button
                                 type="button"
-                                aria-label={`Save attendance for ${fullName} on ${date}`}
                                 onClick={() => saveAttendanceStatus(row)}
-                                disabled={
-                                  savingAttendanceId === row.attendanceId ||
-                                  (forenoonStatus === String(row.forenoonStatus || "").trim() &&
-                                    afternoonStatus === String(row.afternoonStatus || "").trim())
-                                }
-                              >
-                                {savingAttendanceId === row.attendanceId ? "Saving..." : "Save"}
-                              </Button>
+                                disabled={savingAttendanceId === row.attendanceId}
+                                className="ml-1 rounded bg-blue-600 px-2 py-1 text-xs text-white disabled:opacity-50"
+                                aria-label={`Save attendance for ${fullName} on ${date}`}
+                              >{savingAttendanceId === row.attendanceId ? "…" : "Save"}</button>
                             )}
                           </td>
                         </React.Fragment>

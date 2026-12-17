@@ -614,7 +614,7 @@ const AdminDashboard = () => {
       </aside>
 
       {/* ── Main ── */}
-      <main className={`flex-1 transition-all duration-300 ${sidebarCollapsed ? 'ml-20' : 'ml-72'}`}>
+      <main className={`min-w-0 flex-1 transition-all duration-300 ${sidebarCollapsed ? 'ml-20' : 'ml-72'}`}>
 
         {/* Top bar */}
         <div className="bg-white border-b border-gray-200 shadow-sm sticky top-0 z-40">
@@ -662,8 +662,8 @@ const AdminDashboard = () => {
         </div>
 
         {/* Page content */}
-        <div className="p-8">
-          <div className="max-w-7xl mx-auto">{renderPage()}</div>
+        <div className="min-w-0 w-full p-8">
+          <div className="w-full min-w-0">{renderPage()}</div>
         </div>
       </main>
     </div>

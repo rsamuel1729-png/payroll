@@ -435,6 +435,9 @@ export const getAllAttendances = async (req, res) => {
     if (req.query.departmentId) {
       employeeWhere.departmentId = req.query.departmentId;
     }
+    if (req.query.designationId) {
+      employeeWhere.designationId = req.query.designationId;
+    }
     if (q) {
       employeeWhere[Op.or] = [
         { staffNumber: { [Op.like]: `%${q}%` } },
