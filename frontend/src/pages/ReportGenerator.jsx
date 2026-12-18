@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Download, Eye, FileSearch, Filter, Layers3, LoaderCircle } from 'lucide-react';
 import { toast } from 'react-toastify';
 import API from '../api';
 import MasterTable from '../components/common/MasterTable';
+import useClickOutside from '../hooks/useClickOutside';
 
 const DOMAIN_STYLES = {
   Attendance: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -39,6 +40,8 @@ export default function ReportGenerator({
   const [category, setCategory] = useState('All');
   const [selectedReportKey, setSelectedReportKey] = useState('');
   const [departmentMenuOpen, setDepartmentMenuOpen] = useState(false);
+  const departmentMenuRef = useRef(null);
+  useClickOutside(departmentMenuRef, departmentMenuOpen, () => setDepartmentMenuOpen(false));
   const [preview, setPreview] = useState({ columns: [], data: [], summary: null });
   const [filters, setFilters] = useState(() => {
     const today = new Date();
@@ -361,7 +364,7 @@ export default function ReportGenerator({
 
               <div className="space-y-2 text-sm text-slate-600">
                 <span className="block">Departments</span>
-                <div className="relative">
+                <div ref={departmentMenuRef} className="relative">
                   <button
                     type="button"
                     disabled={!canChooseDepartment}

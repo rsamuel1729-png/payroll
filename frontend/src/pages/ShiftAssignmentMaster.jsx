@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Save, Search, Trash2, Users } from "lucide-react";
 import Swal from "sweetalert2";
 import { toast } from "react-toastify";
 import API from "../api";
 import { useAuth } from "../auth/AuthContext";
+import useClickOutside from "../hooks/useClickOutside";
 
 const normalizeRole = (role) => String(role || "").replace(/\s+/g, "").toLowerCase();
 const normalizeLookupKey = (value) => String(value || "").trim().toLowerCase();
@@ -92,6 +93,8 @@ const FilterDropdown = ({
   showSingleLabel = true,
   renderTop = null,
 }) => {
+  const dropdownRef = useRef(null);
+  useClickOutside(dropdownRef, isOpen, onToggleOpen);
   const selectedCount = selectedValues.length;
   const totalCount = options.length;
   const summary =
@@ -102,7 +105,7 @@ const FilterDropdown = ({
       : `${selectedCount} selected`;
 
   return (
-    <div className="relative">
+    <div ref={dropdownRef} className="relative">
       <label className="block text-sm font-semibold text-slate-700 mb-2">{label}</label>
       <button
         type="button"
@@ -570,7 +573,7 @@ export default function ShiftAssignmentMaster({ userRole, selectedCompanyId, sel
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 p-6">
-      <div className="max-w-[96rem] mx-auto">
+      <div className="w-full min-w-0">
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
             <div>

@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pencil } from "lucide-react";
 import { toast } from "react-toastify";
 import API from "../api";
 import { useAuth } from "../auth/AuthContext";
 import Input from "../components/ui/Input";
 import Button from "../components/ui/Button";
+import useClickOutside from "../hooks/useClickOutside";
 
 const normalizeRole = (role) => String(role || "").replace(/\s+/g, "").toLowerCase();
 const formatTime = (value) => (value ? new Date(value).toLocaleTimeString() : "-");
@@ -92,6 +93,8 @@ const FilterDropdown = ({
   showSingleLabel = true,
   renderTop = null,
 }) => {
+  const dropdownRef = useRef(null);
+  useClickOutside(dropdownRef, isOpen, onToggleOpen);
   const selectedCount = selectedValues.length;
   const totalCount = options.length;
   const summary =
@@ -102,7 +105,7 @@ const FilterDropdown = ({
       : `${selectedCount} selected`;
 
   return (
-    <div className="relative">
+    <div ref={dropdownRef} className="relative">
       <label className="block text-sm font-semibold text-slate-700 mb-2">{label}</label>
       <button
         type="button"

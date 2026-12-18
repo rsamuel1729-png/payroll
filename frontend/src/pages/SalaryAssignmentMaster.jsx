@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import { HandCoins, Pencil } from "lucide-react";
 import Swal from "sweetalert2";
@@ -8,6 +8,7 @@ import MasterTable from "../components/common/MasterTable";
 import Input from "../components/ui/Input";
 import Button from "../components/ui/Button";
 import Modal from "../components/ui/Modal";
+import useClickOutside from "../hooks/useClickOutside";
 
 const normalizeRole = (role) => String(role || "").replace(/\s+/g, "").toLowerCase();
 const toNumber = (value) => {
@@ -121,6 +122,8 @@ const FilterDropdown = ({
   showSingleLabel = true,
   renderTop = null,
 }) => {
+  const dropdownRef = useRef(null);
+  useClickOutside(dropdownRef, isOpen, onToggleOpen);
   const selectedCount = selectedValues.length;
   const totalCount = options.length;
   const summary =
@@ -131,7 +134,7 @@ const FilterDropdown = ({
       : `${selectedCount} selected`;
 
   return (
-    <div className="relative">
+    <div ref={dropdownRef} className="relative">
       <label className="block text-sm font-semibold text-slate-700 mb-2">{label}</label>
       <button
         type="button"
